@@ -40,8 +40,8 @@ const nyxa = {
     { id: 'g1', name: 'Invitato Gratis', email: 'gratis@test.it', plan: 'completo', status: 'active', payer: false, price: 0, createdAt: giorni(-5) },
   ],
   ledger: [
-    { id: 'pay1', provider: 'revolut', reference: 'R-1', kind: 'subscription', amount: 5.49, status: 'paid', createdAt: giorni(-20), paidAt: giorni(-20), subject: { type: 'private', id: 'p2' } },
-    { id: 'pay2', provider: 'revolut', reference: 'R-2', kind: 'invoice', invoiceId: 'i1', amount: 292.8, status: 'paid', createdAt: giorni(-1), paidAt: giorni(-1), subject: { type: 'company', id: 'az9' } },
+    { id: 'pay1', provider: 'stripe', reference: 'R-1', kind: 'subscription', amount: 5.49, status: 'paid', createdAt: giorni(-20), paidAt: giorni(-20), subject: { type: 'private', id: 'p2' } },
+    { id: 'pay2', provider: 'stripe', reference: 'R-2', kind: 'invoice', invoiceId: 'i1', amount: 292.8, status: 'paid', createdAt: giorni(-1), paidAt: giorni(-1), subject: { type: 'company', id: 'az9' } },
   ],
   support: [
     { id: 's1', name: 'Giulia Neri', email: 'anna@test.it', message: 'Non riesco ad accedere alla Suite', source: 'contatti', category: 'contatti', topic: 'account', status: 'new', createdAt: giorni(-1) },

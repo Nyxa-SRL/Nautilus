@@ -76,7 +76,7 @@ test('sincronizzazione: abbina da solo solo i casi sicuri, il resto da confermar
     { ...mov('t6', '2026-12-05', 99, 'in arrivo', 'X'), state: 'pending' },
   ];
   const e = await banca.sincronizza(finto);
-  assert.deepStrictEqual(e, { letti: 4, nuovi: 4, abbinati: 2, da_confermare: 1, da_abbinare: 1 });
+  assert.deepStrictEqual(e, { letti: 4, nuovi: 4, stripe: 0, abbinati: 2, da_confermare: 1, da_abbinare: 1, errori: [] });
   assert.ok(richieste.every((r) => r.headers['Revolut-Api-Signature']), 'richieste firmate');
   assert.strictEqual(richieste[0].url.origin, 'https://sandbox-b2b.revolut.com');
   const pagata = db.get('SELECT * FROM scadenze WHERE documento_id = ?', alfa.id);
@@ -164,5 +164,5 @@ test('errori chiari: chiave sbagliata, collegamento spento', async () => {
   revolut.salvaConfig({ chiave: 'sbagliata' });
   await assert.rejects(banca.sincronizza(finto), /Chiave API di Revolut non valida/);
   revolut.salvaConfig({ attivo: false });
-  await assert.rejects(banca.sincronizza(finto), /spento/);
+  await assert.rejects(banca.sincronizza(finto), /Nessun conto collegato/);
 });

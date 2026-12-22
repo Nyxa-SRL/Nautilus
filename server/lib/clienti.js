@@ -1,12 +1,12 @@
 // Anagrafica clienti: ricerca veloce, scheda completa con storico, doppioni e unione di due schede,
-// allineamento con fonti esterne (Easyfatt, Nyxa, vecchio SimpCRM) senza duplicare.
+// allineamento con fonti esterne (Nyxa, file CSV, vecchio SimpCRM) senza duplicare.
 const db = require('../db');
 const { controllaCliente, normalizzaCliente, nomeCliente, datiFatturazioneMancanti } = require('./validazione');
 
 const errore = (status, msg, extra) => Object.assign(new Error(msg), { status, ...extra });
 const CAMPI = ['codice', 'tipo', 'ragione_sociale', 'nome', 'cognome', 'partita_iva', 'codice_fiscale', 'codice_destinatario', 'pec',
   'indirizzo', 'cap', 'comune', 'provincia', 'nazione', 'telefono', 'cellulare', 'email', 'stato', 'fonte', 'consulente_id', 'tag', 'note',
-  'condizione_pagamento_id', 'split_payment', 'privacy_consenso', 'marketing_consenso', 'nyxa_id', 'easyfatt_codice', 'prossima_azione', 'prossima_azione_il'];
+  'condizione_pagamento_id', 'split_payment', 'privacy_consenso', 'marketing_consenso', 'nyxa_id', 'codice_esterno', 'prossima_azione', 'prossima_azione_il'];
 const STATI = ['lead', 'prospect', 'cliente', 'inattivo'];
 
 const NOME_SQL = "CASE WHEN c.tipo = 'privato' AND (c.nome <> '' OR c.cognome <> '') THEN trim(c.cognome || ' ' || c.nome) ELSE c.ragione_sociale END";
@@ -164,7 +164,7 @@ function unisci(inId, daId, utente = null) {
 }
 
 /**
- * Crea o completa un cliente da una fonte esterna. Si riconosce dall'id esterno, poi P.IVA, CF, codice Easyfatt.
+ * Crea o completa un cliente da una fonte esterna. Si riconosce dall'id esterno, poi P.IVA, CF, codice dell'altro programma.
  * Sovrascrive solo i campi vuoti (i dati curati a mano in Nautilus vincono). → 'nuovo' | 'aggiornato' | 'invariato'
  */
 function unisciDaFonteEsterna(input, fonte) {
@@ -173,7 +173,7 @@ function unisciDaFonteEsterna(input, fonte) {
   if (dati.nyxa_id) es = db.get('SELECT * FROM clienti WHERE nyxa_id = ?', dati.nyxa_id);
   if (!es && dati.partita_iva) es = db.get('SELECT * FROM clienti WHERE partita_iva = ?', dati.partita_iva);
   if (!es && dati.codice_fiscale) es = db.get('SELECT * FROM clienti WHERE codice_fiscale = ?', dati.codice_fiscale);
-  if (!es && dati.easyfatt_codice) es = db.get('SELECT * FROM clienti WHERE easyfatt_codice = ?', dati.easyfatt_codice);
+  if (!es && dati.codice_esterno) es = db.get('SELECT * FROM clienti WHERE codice_esterno = ?', dati.codice_esterno);
   if (!es && !dati.partita_iva && !dati.codice_fiscale && dati.ragione_sociale) es = db.get('SELECT * FROM clienti WHERE lower(ragione_sociale) = lower(?)', dati.ragione_sociale);
   // I dati esterni possono essere sporchi: quelli che non passano i controlli si lasciano fuori invece di scartare la scheda.
   const { errori } = controllaCliente({ tipo: 'azienda', ...es, ...dati });

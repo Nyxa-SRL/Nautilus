@@ -182,7 +182,7 @@ export default function SchedaCliente({ id }) {
               <dt>Cod. destinatario</dt><dd className="mono">{c.codice_destinatario || '0000000'}</dd>
               <dt>PEC</dt><dd>{c.pec || '—'}</dd>
               {c.split_payment ? <><dt>Split payment</dt><dd>Sì</dd></> : null}
-              {c.easyfatt_codice && <><dt>Codice Easyfatt</dt><dd className="mono">{c.easyfatt_codice}</dd></>}
+              {c.codice_esterno && <><dt>Codice nell'altro programma</dt><dd className="mono">{c.codice_esterno}</dd></>}
             </dl>
           </Card>
           {c.note && <Card titolo="Note" icona="nota"><div style={{ whiteSpace: 'pre-wrap' }}>{c.note}</div></Card>}

@@ -1,4 +1,7 @@
-// Riconciliazione bancaria: i bonifici in entrata (da Revolut Business, lib/revolut.js) si abbinano alle fatture aperte.
+// Riconciliazione bancaria: i bonifici in entrata si abbinano alle fatture aperte. Arrivano da due fonti:
+//   revolut  il conto Revolut Business, letto direttamente (lib/revolut.js);
+//   sibill   gli altri conti collegati a Sibill (lib/sibill.js), scelti in Impostazioni → Banca.
+// Gli accrediti di Stripe (lib/stripe.js) si riconoscono prima di tutto il resto: non sono il bonifico di un cliente.
 //
 // Per ogni bonifico si cercano, tra le scadenze in entrata non pagate delle fatture emesse, quelle che tornano con:
 //   - importo: uguale a una rata, o al residuo dell'intera fattura (bonifico unico per più rate);
@@ -10,6 +13,7 @@
 // lo fanno le parti che già guardano le scadenze.
 const db = require('../db');
 const revolut = require('./revolut');
+const sibill = require('./sibill');
 
 const errore = (status, msg) => Object.assign(new Error(msg), { status });
 const CENT = 0.005;
@@ -109,38 +113,88 @@ function segnaPagate(movId, cand, chi) {
   if (d?.cliente_id) db.insert('attivita', { cliente_id: d.cliente_id, tipo: 'sistema', testo: `Fattura n. ${d.numero}${d.sezionale ? '/' + d.sezionale : ''} incassata: ${nota}` });
 }
 
-/** Rilegge i movimenti e prova ad abbinare quelli nuovi e quelli ancora aperti. → { letti, nuovi, abbinati, da_confermare, da_abbinare } */
+const FONTI = {
+  revolut: { nome: 'Revolut', attiva: () => !!revolut.config().attivo, leggi: (da, f) => revolut.entrate(da, f), giorni: () => Number(revolut.config().giorni_iniziali) || 60 },
+  sibill: { nome: 'Sibill', attiva: () => { const c = sibill.config(); return !!(c.attivo && c.leggi_conti && (c.conti || []).length); }, leggi: (da, f) => sibill.entrate(da, f), giorni: () => 60 },
+};
+const fontiAttive = () => Object.keys(FONTI).filter((k) => FONTI[k].attiva());
+const automaticoAcceso = () => revolut.config().abbina_automatico !== false;
+
+/** Rilegge i movimenti e prova ad abbinare quelli nuovi e quelli ancora aperti. → { letti, nuovi, abbinati, stripe, da_confermare, da_abbinare, errori } */
 async function sincronizza(fetchImpl) {
-  const c = revolut.config();
-  if (!c.attivo) throw errore(400, 'Il collegamento con la banca è spento: accendilo in Impostazioni → Banca');
-  // Si riparte da qualche giorno prima dell'ultimo movimento letto: un bonifico può risultare completato in ritardo.
-  const ultimo = db.get("SELECT MAX(data) AS d FROM movimenti_banca WHERE fonte = 'revolut'")?.d;
-  const da = ultimo ? new Date(Date.parse(ultimo) - 7 * 864e5).toISOString().slice(0, 10)
-    : new Date(Date.now() - (Number(c.giorni_iniziali) || 60) * 864e5).toISOString().slice(0, 10);
-  const movimenti = await revolut.entrate(da, fetchImpl);
-  const esito = { letti: movimenti.length, nuovi: 0, abbinati: 0, da_confermare: 0, da_abbinare: 0 };
+  const attive = fontiAttive();
+  if (!attive.length) throw errore(400, 'Nessun conto collegato: accendi Revolut o scegli i conti di Sibill in Impostazioni → Banca');
+  const esito = { letti: 0, nuovi: 0, abbinati: 0, da_confermare: 0, da_abbinare: 0, errori: [] };
+  const letture = [];
+  for (const fonte of attive) {
+    // Si riparte da qualche giorno prima dell'ultimo movimento letto: un bonifico può risultare completato in ritardo.
+    // Con i conti di Sibill si guarda l'ultimo di ogni conto, così un conto aggiunto dopo si legge dall'inizio.
+    const conti = fonte === 'sibill' ? sibill.config().conti.map((c) => c.nome) : [''];
+    const ultimi = conti.map((c) => db.get('SELECT MAX(data) AS d FROM movimenti_banca WHERE fonte = ? AND conto = ?', [fonte, c])?.d);
+    const ultimo = ultimi.every(Boolean) ? [...ultimi].sort()[0] : null;
+    const da = new Date(ultimo ? Date.parse(ultimo) - 7 * 864e5 : Date.now() - FONTI[fonte].giorni() * 864e5).toISOString().slice(0, 10);
+    try { letture.push([fonte, await FONTI[fonte].leggi(da, fetchImpl)]); }
+    catch (e) { if (attive.length === 1) throw e; esito.errori.push(`${FONTI[fonte].nome}: ${e.message}`); }
+  }
+  if (!letture.length) throw errore(502, esito.errori.join(' · '));
+  const quando = new Date().toISOString();
   db.tx(() => {
-    for (const m of movimenti) {
-      if (db.get("SELECT 1 FROM movimenti_banca WHERE fonte = 'revolut' AND esterno_id = ?", m.esterno_id)) continue;
-      db.insert('movimenti_banca', { fonte: 'revolut', ...m });
-      esito.nuovi++;
+    for (const [fonte, movimenti] of letture) {
+      esito.letti += movimenti.length;
+      for (const { giroconto, ...m } of movimenti) {
+        const es = db.get('SELECT id, solo_a_mano FROM movimenti_banca WHERE fonte = ? AND esterno_id = ?', [fonte, m.esterno_id]);
+        if (es) { if (es.solo_a_mano && !m.solo_a_mano) db.update('movimenti_banca', es.id, { solo_a_mano: 0 }); continue; }
+        const doppio = fonte === 'sibill' && m.causale && db.get("SELECT 1 FROM movimenti_banca WHERE fonte = 'revolut' AND data = ? AND importo = ? AND causale = ?", [m.data, m.importo, m.causale]);
+        const fuori = giroconto ? 'giroconto tra i tuoi conti' : doppio ? 'già letto da Revolut' : '';
+        db.insert('movimenti_banca', { fonte, ...m, ...(fuori ? { stato: 'ignorato', motivo: fuori } : {}) });
+        esito.nuovi++;
+      }
     }
-    const r = abbinaAperti({ automatico: c.abbina_automatico !== false });
-    Object.assign(esito, r);
+    Object.assign(esito, abbinaAperti({ automatico: automaticoAcceso() }));
   });
-  db.setSetting('revolut', { ...db.getSetting('revolut', {}), ultima_sincronizzazione: new Date().toISOString() });
+  for (const [fonte] of letture) {
+    if (fonte === 'revolut') db.setSetting('revolut', { ...db.getSetting('revolut', {}), ultima_sincronizzazione: quando });
+    else sibill.aggiorna({ ultima_lettura_conti: quando });
+  }
   if (esito.abbinati) db.log('banca', `${esito.abbinati} bonifici abbinati da soli alle fatture`);
   return esito;
 }
 
+const daStripe = (m) => /\bstripe\b/i.test(`${m.ordinante} ${m.causale}`);
+const giorniTra = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 864e5;
+/** Riconosce tra i movimenti aperti gli accrediti di Stripe: stesso importo, arrivo entro 5 giorni dalla data prevista. → quanti */
+function abbinaAccrediti() {
+  let n = 0;
+  const liberi = db.all("SELECT * FROM stripe_accrediti a WHERE a.importo > 0 AND a.stato IN ('paid','in_transit','pending') AND NOT EXISTS (SELECT 1 FROM movimenti_banca m WHERE m.stripe_accredito_id = a.id)");
+  if (!liberi.length || db.getSetting('stripe', {}).prova) return 0;
+  for (const m of db.all("SELECT * FROM movimenti_banca WHERE stato IN ('da_abbinare','da_confermare') ORDER BY data, id").filter(daStripe)) {
+    const a = liberi.filter((x) => !x.usato && x.valuta === m.valuta && Math.abs(x.importo - m.importo) < CENT && giorniTra(x.data, m.data) <= 5)
+      .sort((x, y) => giorniTra(x.data, m.data) - giorniTra(y.data, m.data))[0];
+    if (!a) continue;
+    a.usato = true; n++;
+    collegaAccredito(m.id, a.id, 'automatico');
+  }
+  return n;
+}
+function collegaAccredito(movId, accreditoId, chi) {
+  db.update('movimenti_banca', movId, { stato: 'abbinato', stripe_accredito_id: accreditoId, motivo: 'accredito di Stripe', candidati: '[]', abbinato_da: chi, abbinato_il: new Date().toISOString() });
+}
+
 /** Riprova gli abbinamenti dei movimenti non ancora abbinati (anche dopo aver emesso nuove fatture). */
 function abbinaAperti({ automatico = true } = {}) {
-  const esito = { abbinati: 0, da_confermare: 0, da_abbinare: 0 };
+  const esito = { stripe: abbinaAccrediti(), abbinati: 0, da_confermare: 0, da_abbinare: 0 };
   const aperte = scadenzeAperte();
   for (const mov of db.all("SELECT * FROM movimenti_banca WHERE stato IN ('da_abbinare','da_confermare') ORDER BY data, id")) {
+    if (daStripe(mov)) {
+      db.update('movimenti_banca', mov.id, { stato: 'da_abbinare', candidati: '[]', motivo: db.getSetting('stripe', {}).attivo ? 'arriva da Stripe: si collega da solo quando Stripe comunica l\'accredito' : 'arriva da Stripe: accendi il collegamento in Impostazioni → Stripe' });
+      esito.da_abbinare++;
+      continue;
+    }
     const libere = aperte.filter((s) => !s.usata);
     const cands = candidati(mov, libere);
-    const dec = decidi(mov, cands, automatico);
+    // Le fatture sono in euro; `solo_a_mano`: di quel conto non è ancora certo che sia un'entrata (lib/sibill.js).
+    const dec = decidi(mov, cands, automatico && !mov.solo_a_mano && mov.valuta === 'EUR');
+    if (dec.stato === 'da_confermare' && mov.solo_a_mano) dec.motivo += ' (conferma che sia un\'entrata)';
     if (dec.stato === 'abbinato') {
       segnaPagate(mov.id, dec.scelto, 'automatico');
       db.update('movimenti_banca', mov.id, { motivo: dec.motivo, candidati: '[]' });
@@ -159,11 +213,16 @@ const leggi = (m) => m && { ...m, candidati: JSON.parse(m.candidati || '[]'), sc
 function elenco({ stato } = {}) {
   const dove = ['abbinato', 'da_confermare', 'da_abbinare', 'ignorato'].includes(stato) ? 'WHERE m.stato = ?' : '';
   const righe = db.all(`SELECT m.*, d.numero, d.sezionale, d.cliente_id,
-      COALESCE(NULLIF(c.ragione_sociale, ''), trim(c.nome || ' ' || c.cognome)) AS cliente
-    FROM movimenti_banca m LEFT JOIN documenti d ON d.id = m.documento_id LEFT JOIN clienti c ON c.id = d.cliente_id
+      COALESCE(NULLIF(c.ragione_sociale, ''), trim(c.nome || ' ' || c.cognome)) AS cliente,
+      a.incassato AS stripe_incassato, a.commissioni AS stripe_commissioni, a.rimborsi AS stripe_rimborsi
+    FROM movimenti_banca m LEFT JOIN stripe_accrediti a ON a.id = m.stripe_accredito_id LEFT JOIN documenti d ON d.id = m.documento_id LEFT JOIN clienti c ON c.id = d.cliente_id
     ${dove} ORDER BY m.data DESC, m.id DESC LIMIT 500`, dove ? [stato] : []);
   const conta = Object.fromEntries(db.all('SELECT stato, COUNT(*) AS n FROM movimenti_banca GROUP BY stato').map((r) => [r.stato, r.n]));
-  return { movimenti: righe.map(leggi), conta, configurato: revolut.pubblica() };
+  const sb = sibill.pubblica();
+  return {
+    movimenti: righe.map(leggi), conta, attivo: fontiAttive().length > 0,
+    fonti: { revolut: { attivo: FONTI.revolut.attiva(), ultima: revolut.pubblica().ultima_sincronizzazione || null }, sibill: { attivo: FONTI.sibill.attiva(), ultima: sb.ultima_lettura_conti || null, conti: sb.conti || [] } },
+  };
 }
 
 /** Conferma a mano: un candidato proposto (indice) o una scadenza qualsiasi (scadenza_id). */
@@ -193,6 +252,10 @@ function annulla(id) {
   const mov = leggi(db.get('SELECT * FROM movimenti_banca WHERE id = ?', id));
   if (!mov) throw errore(404, 'Movimento non trovato');
   if (mov.stato !== 'abbinato') throw errore(409, 'Il movimento non è abbinato');
+  if (mov.stripe_accredito_id) {
+    db.update('movimenti_banca', mov.id, { stato: 'ignorato', stripe_accredito_id: null, abbinato_da: '', abbinato_il: null, motivo: 'collegamento con Stripe annullato' });
+    return leggi(db.get('SELECT * FROM movimenti_banca WHERE id = ?', id));
+  }
   db.tx(() => {
     for (const sid of mov.scadenze_abbinate) {
       const sc = db.get("SELECT * FROM scadenze WHERE id = ? AND note LIKE 'Bonifico del %'", sid);
@@ -216,4 +279,4 @@ function ignora(id, ignorato = true) {
   return leggi(db.get('SELECT * FROM movimenti_banca WHERE id = ?', id));
 }
 
-module.exports = { sincronizza, abbinaAperti, candidati, decidi, citaNumero, nomeSimile, elenco, conferma, annulla, ignora };
+module.exports = { fontiAttive, automaticoAcceso, abbinaAccrediti, sincronizza, abbinaAperti, candidati, decidi, citaNumero, nomeSimile, elenco, conferma, annulla, ignora };

@@ -1,9 +1,9 @@
 // Editor di fatture, note di credito, preventivi e proforma.
-// Bozza: tutto modificabile. Emesso: sola lettura con anteprima PDF, XML FatturaPA, Easyfatt, email, incassi.
+// Bozza: tutto modificabile. Emesso: sola lettura con anteprima PDF, XML FatturaPA, invio allo SdI, email, incassi.
 import React, { useEffect, useMemo, useState } from 'react';
 import Icona from '../icone.jsx';
 import { Avviso, Badge, BadgeDa, Btn, Campo, Caricamento, Card, Input, Area, Modale, Scelta, SceltaCliente, Vuoto, useApp, useAzione, useConferma, useDati, vai } from '../ui.jsx';
-import { del, get, post, put, salvaTesto, scarica } from '../api.js';
+import { del, get, post, put, scarica } from '../api.js';
 import { MODALITA, STATI_DOC, STATI_SDI, TIPI_DOC, data, dataOra, euro, oggiIso, numeroDoc } from '../formato.js';
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
@@ -68,6 +68,8 @@ function Bozza({ doc, nuovo, onRicarica }) {
     if (!doc && imp?.documenti?.note_predefinite_fattura && v.tipo === 'fattura' && !v.note) set('note', imp.documenti.note_predefinite_fattura);
   }, [imp]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const { dati: sdi } = useDati('/sdi/da-sistemare');
+  const fermo = async (si) => { await esegui(() => post(`/documenti/${doc.id}/fermo`, { fermo: si }), si ? 'Non partirà da sola' : 'Ripartirà al prossimo controllo'); onRicarica(); };
   const tot = useMemo(() => stimaTotali(v.righe, { split: v.split_payment, bolloAuto: imp?.documenti?.bollo_automatico !== false && imp?.documenti?.bollo_addebita_cliente !== false, tipo: v.tipo }), [v.righe, v.split_payment, v.tipo, imp]);
   const setRiga = (i, patch) => set('righe', v.righe.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const sceltaArticolo = (i, testo) => {
@@ -92,8 +94,8 @@ function Bozza({ doc, nuovo, onRicarica }) {
   };
   const emetti = () => salva(async (r) => {
     const etichetta = TIPI_DOC[v.tipo].toLowerCase();
-    if (!(await conferma(`Emettere ${v.tipo === 'nota_credito' ? 'la' : v.tipo === 'fattura' ? 'la' : 'il'} ${etichetta} per ${r.cliente_nome}, ${euro(r.totale)}? Riceverà il numero e non sarà più modificabile${['fattura', 'nota_credito'].includes(v.tipo) ? ' (si corregge con una nota di credito)' : ''}.`, { ok: 'Emetti' }))) { if (!doc) vai(`/documenti/${r.id}`); else onRicarica(); return; }
-    try { const e = await post(`/documenti/${r.id}/emetti`); toast(`${TIPI_DOC[e.tipo]} n. ${e.numero_completo} emessa`); vai(`/documenti/${r.id}`); if (doc) onRicarica(); }
+    if (!(await conferma(`Emettere ${v.tipo === 'nota_credito' ? 'la' : v.tipo === 'fattura' ? 'la' : 'il'} ${etichetta} per ${r.cliente_nome}, ${euro(r.totale)}? Riceverà il numero e non sarà più modificabile${['fattura', 'nota_credito'].includes(v.tipo) ? ' (si corregge con una nota di credito)' : ''}.${['fattura', 'nota_credito'].includes(v.tipo) && sdi?.automatico ? ' Parte subito per lo SdI.' : ''}`, { ok: 'Emetti' }))) { if (!doc) vai(`/documenti/${r.id}`); else onRicarica(); return; }
+    try { const e = await post(`/documenti/${r.id}/emetti`); toast(`${TIPI_DOC[e.tipo]} n. ${e.numero_completo} emessa${e.sdi_errore ? `, ma non inviata: ${e.sdi_errore}` : e.stato_sdi === 'inviato' ? ' e inviata allo SdI' : ''}`, e.sdi_errore ? 'errore' : undefined); vai(`/documenti/${r.id}`); if (doc) onRicarica(); }
     catch (x) { toast(x.message, 'errore'); if (!doc) vai(`/documenti/${r.id}`); }
   });
   const elimina = async () => { if (await conferma('Eliminare la bozza?', { ok: 'Elimina', pericolo: true })) { await esegui(() => del(`/documenti/${doc.id}`), 'Bozza eliminata'); vai('/documenti'); } };
@@ -113,6 +115,11 @@ function Bozza({ doc, nuovo, onRicarica }) {
           <Btn v="primario" icona="invia" onClick={emetti} disabled={occupato}>Emetti</Btn>
         </div>
       </div>
+
+      {doc?.nyxa_ref && sdi?.attivo && (doc.automatico_fermo || doc.automatico_motivo) ? (
+        <div className="mb"><Avviso tipo="ambra"><div className="row-wrap"><span className="grow">{doc.automatico_fermo ? 'Questa fattura di Nyxa l\'hai fermata: non si emette da sola.' : `Non è partita da sola: ${doc.automatico_motivo}`}</span>
+          <Btn sm onClick={() => fermo(!doc.automatico_fermo)} disabled={occupato}>{doc.automatico_fermo ? 'Fai ripartire' : 'Non emetterla da sola'}</Btn></div></Avviso></div>
+      ) : null}
 
       <div className="grid g-side">
         <div className="col gap-l">
@@ -179,7 +186,7 @@ function Bozza({ doc, nuovo, onRicarica }) {
               {(cliente?.tipo === 'pa' || v.split_payment) && <label className="check"><input type="checkbox" checked={v.split_payment} onChange={(e) => set('split_payment', e.target.checked)} />Split payment</label>}
             </div>
           </Card>
-          {['fattura', 'nota_credito'].includes(v.tipo) && <div className="small muted" style={{ padding: '0 4px' }}><Icona n="info" s={14} /> Dopo l'emissione la fattura passa a Easyfatt, che la invia allo SdI. Nautilus genera anche l'XML FatturaPA.</div>}
+          {['fattura', 'nota_credito'].includes(v.tipo) && <div className="small muted" style={{ padding: '0 4px' }}><Icona n="info" s={14} /> {sdi?.automatico ? 'Appena emessa parte per lo SdI.' : sdi?.attivo ? 'Dopo l\'emissione la invii allo SdI dalla sua pagina.' : 'Per inviarla allo SdI collega Sibill nelle Impostazioni.'}</div>}
         </div>
       </div>
     </>
@@ -192,6 +199,7 @@ function Emesso({ doc: d, onRicarica }) {
   const [esegui, occupato] = useAzione();
   const [mail, setMail] = useState(false);
   const [sdi, setSdi] = useState(false);
+  const { dati: sdiConf } = useDati('/sdi/da-sistemare');
   const elettronico = ['fattura', 'nota_credito'].includes(d.tipo);
   const oggi = oggiIso();
 
@@ -202,11 +210,14 @@ function Emesso({ doc: d, onRicarica }) {
     vai(`/documenti/${r.id}`);
   };
   const duplica = async () => { const r = await esegui(() => post(`/documenti/${d.id}/duplica`), 'Copia creata in bozza'); vai(`/documenti/${r.id}`); };
-  const easyfatt = async () => {
-    const r = await esegui(() => post('/documenti/easyfatt', { ids: [d.id] }));
-    if (r.percorso) toast(`Scritto in ${r.percorso}: importalo in Easyfatt`); else { salvaTesto(r.nomeFile, r.xml); toast('File scaricato: importalo in Easyfatt'); }
+  const inviaSdi = async () => {
+    const nota = d.stato_sdi === 'scartato' ? 'Parte di nuovo con lo stesso numero e la stessa data, con i dati aggiornati del cliente.' : 'Dopo l\'invio si corregge solo con una nota di credito.';
+    const vecchia = !d.emesso_il ? ' Prima controlla di non averla già mandata con un altro programma.' : '';
+    if (!(await conferma(`Inviare allo SdI ${d.tipo === 'fattura' ? 'la fattura' : 'la nota di credito'} n. ${d.numero_completo}? ${nota}${vecchia}`, { ok: 'Invia allo SdI' }))) return;
+    try { await esegui(() => post(`/documenti/${d.id}/invia-sdi`), 'Inviata allo SdI'); } catch { /* l'errore resta scritto sulla fattura */ }
     onRicarica();
   };
+  const inviabile = elettronico && ['da_inviare', 'scartato', 'rifiutato'].includes(d.stato_sdi);
   const statoPrev = async (stato) => { await esegui(() => put(`/documenti/${d.id}`, { stato }), 'Stato aggiornato'); onRicarica(); };
   const incasso = async (s, pagato) => { await esegui(() => put(`/scadenze/${s.id}`, { pagato_il: pagato ? oggi : '' }), pagato ? 'Incasso registrato' : undefined); onRicarica(); };
 
@@ -226,7 +237,7 @@ function Emesso({ doc: d, onRicarica }) {
         <div className="row-wrap">
           <Btn icona="stampa" onClick={() => scarica(`/documenti/${d.id}/pdf?scarica=1`)}>PDF</Btn>
           <Btn icona="posta" onClick={() => setMail(true)}>Email</Btn>
-          {elettronico && <Btn icona="invia" v={d.easyfatt_esportato_il ? '' : 'primario'} onClick={easyfatt} disabled={occupato}>{d.easyfatt_esportato_il ? 'Ripassa a Easyfatt' : 'Passa a Easyfatt'}</Btn>}
+          {inviabile && <Btn icona="invia" v="primario" onClick={inviaSdi} disabled={occupato || !sdiConf?.attivo} title={sdiConf?.attivo ? '' : 'Collega Sibill nelle Impostazioni'}>{d.stato_sdi === 'da_inviare' ? 'Invia allo SdI' : 'Correggi e rimanda'}</Btn>}
           {['preventivo', 'proforma'].includes(d.tipo) && <Btn v="primario" icona="documenti" onClick={() => converti('fattura')}>Fattura</Btn>}
           {d.tipo === 'fattura' && <Btn icona="indietro" onClick={() => converti('nota_credito')}>Nota di credito</Btn>}
           <Btn icona="copia" onClick={duplica} title="Duplica" />
@@ -258,13 +269,18 @@ function Emesso({ doc: d, onRicarica }) {
             <Card titolo="Fattura elettronica" icona="ricevute" azioni={<Btn sm v="ghost" onClick={() => setSdi(true)}>Cambia stato</Btn>}>
               <dl className="dati-lista">
                 <dt>Stato SdI</dt><dd><BadgeDa mappa={STATI_SDI} v={d.stato_sdi} /></dd>
-                <dt>Easyfatt</dt><dd>{d.easyfatt_esportato_il ? `passata ${dataOra(d.easyfatt_esportato_il)}` : 'non ancora passata'}</dd>
+                {d.sdi_inviato_il && <><dt>Inviata</dt><dd>{dataOra(d.sdi_inviato_il)}</dd></>}
+                {d.esportato_il && <><dt>Altro programma</dt><dd>passata {dataOra(d.esportato_il)}</dd></>}
                 {d.sdi_identificativo && <><dt>Id SdI</dt><dd className="mono">{d.sdi_identificativo}</dd></>}
                 {d.sdi_nome_file && <><dt>File</dt><dd className="mono small">{d.sdi_nome_file}</dd></>}
               </dl>
               {d.notifiche.length > 0 && <ul className="lista mt">{d.notifiche.map((x) => <li key={x.id}><Badge c={['NS', 'NE'].includes(x.tipo) && /EC02|scart/i.test(x.messaggio) ? 'rosso' : 'grigio'} nodot>{x.tipo}</Badge><div className="grow small">{x.messaggio || x.nome_file}<div className="tiny faint">{dataOra(x.ricevuta_il)}</div></div></li>)}</ul>}
-              {d.stato_sdi === 'scartato' && <div className="mt"><Avviso tipo="rosso">Lo SdI ha scartato la fattura: correggi i dati del cliente e reinvia da Easyfatt con lo stesso numero e la stessa data (entro 5 giorni).</Avviso></div>}
-              <div className="row mt"><Btn sm icona="scarica" onClick={() => scarica(`/documenti/${d.id}/xml`)}>XML FatturaPA</Btn><Btn sm icona="scarica" onClick={() => scarica(`/documenti/${d.id}/easyfatt`)}>XML Easyfatt</Btn></div>
+              {d.sdi_errore && <div className="mt"><Avviso tipo="rosso">Invio non riuscito: {d.sdi_errore}</Avviso></div>}
+              {d.sdi_messaggio && <div className="small muted mt">{d.sdi_messaggio}</div>}
+              {d.stato_sdi === 'scartato' && <div className="mt"><Avviso tipo="rosso">Per lo SdI questa fattura non è mai stata emessa.{!d.sdi_messaggio && ' Il motivo dello scarto si legge su Sibill.'} Correggi la <a href={`#/clienti/${d.cliente_id}`}>scheda del cliente</a> e rimandala entro 5 giorni: numero e data restano gli stessi.</Avviso></div>}
+              {d.stato_sdi === 'mancata_consegna' && <div className="mt"><Avviso tipo="ambra">La fattura è valida ma il cliente non l'ha ricevuta: avvisalo che la trova nel suo cassetto fiscale.</Avviso></div>}
+              {d.stato_sdi === 'da_inviare' && !sdiConf?.attivo && sdiConf && <div className="mt"><Avviso>Per inviarla collega <a href="#/impostazioni/sibill">Sibill</a>.</Avviso></div>}
+              <div className="row mt"><Btn sm icona="scarica" onClick={() => scarica(`/documenti/${d.id}/xml`)}>XML FatturaPA</Btn></div>
             </Card>
           )}
 
@@ -314,7 +330,7 @@ function StatoSdi({ d, onChiudi, onFatto }) {
   const salva = async () => { await esegui(() => post(`/documenti/${d.id}/stato-sdi`, { stato, identificativo: ident }), 'Stato SdI aggiornato'); onFatto(); };
   return (
     <Modale titolo="Stato della fattura elettronica" onChiudi={onChiudi} onInvia={salva} piede={<><Btn onClick={onChiudi}>Annulla</Btn><button className="btn primario" disabled={occupato}>Salva</button></>}>
-      <p className="muted" style={{ marginTop: 0 }}>Di solito lo stato si aggiorna da solo leggendo le ricevute SdI. Cambialo a mano solo se l'esito lo vedi in Easyfatt.</p>
+      <p className="muted" style={{ marginTop: 0 }}>Lo stato si aggiorna da solo. Cambialo a mano solo se la fattura è stata gestita fuori da Nautilus. Con «Da inviare» si può mandare di nuovo: prima controlla che allo SdI non ci sia già.</p>
       <div className="col">
         <Campo label="Stato"><Scelta opzioni={Object.fromEntries(Object.entries(STATI_SDI).filter(([k]) => k !== 'non_applicabile'))} value={stato} onChange={(e) => setStato(e.target.value)} /></Campo>
         <Campo label="Identificativo SdI (facoltativo)"><Input value={ident} onChange={(e) => setIdent(e.target.value)} /></Campo>

@@ -4,9 +4,8 @@
 # Docker Compose lo carica in automatico insieme a docker-compose.yml.
 # Così docker-compose.yml resta uguale alla repo e l'auto updater
 # (che si ferma se trova modifiche locali) non viene mai bloccato.
-# Adatta i percorsi a sinistra dei ":" alle tue cartelle condivise.
+# Esempio: una porta diversa sul NAS.
 services:
   nautilus:
-    volumes:
-      - /volume1/Danea/Nautilus:/easyfatt/scambio
-      - /volume1/Danea/FattureElettroniche:/easyfatt/ricevute:ro
+    ports:
+      - "8080:4780"

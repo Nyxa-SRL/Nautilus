@@ -33,7 +33,7 @@ function cruscotto(utente) {
       COALESCE(SUM(CASE WHEN pagato_il IS NULL AND direzione='uscita' THEN importo END),0) AS da_pagare,
       COALESCE(SUM(CASE WHEN pagato_il IS NULL AND direzione='uscita' AND data <= date(@oggi,'+15 days') THEN importo END),0) AS da_pagare_15gg
     FROM scadenze`, [p]);
-  const sdi = db.all("SELECT stato_sdi, COUNT(*) AS n FROM documenti WHERE tipo IN ('fattura','nota_credito') AND stato = 'emesso' AND stato_sdi IN ('da_inviare','esportato','scartato','mancata_consegna') GROUP BY stato_sdi");
+  const sdi = db.all("SELECT stato_sdi, COUNT(*) AS n FROM documenti WHERE tipo IN ('fattura','nota_credito') AND stato = 'emesso' AND stato_sdi IN ('da_inviare','scartato','rifiutato','mancata_consegna') GROUP BY stato_sdi");
   const pipeline = db.all("SELECT fase, COUNT(*) AS n, COALESCE(SUM(valore),0) AS valore, COALESCE(SUM(valore * probabilita / 100.0),0) AS ponderato FROM trattative WHERE fase NOT IN ('vinta','persa') GROUP BY fase");
   const andamento = db.all(`SELECT strftime('%Y-%m', data) AS mese, SUM(CASE WHEN tipo='nota_credito' THEN -imponibile ELSE imponibile END) AS fatturato
     FROM documenti WHERE tipo IN ('fattura','nota_credito') AND stato = 'emesso' AND data >= date('now','start of month','-11 months') GROUP BY mese ORDER BY mese`);
@@ -57,6 +57,8 @@ function cruscotto(utente) {
     online: { ...online, ultimi_clienti: nuoviClienti, nyxa_attivo: !!nyxa.attivo, nyxa_ultimo_sync: nyxa.ultimo_sync || null },
     abbonamenti, assistenza: require('./assistenza').contatori(utente),
     solleciti: { fatture: daSollecitare.fatture.length, abbonamenti: daSollecitare.abbonamenti.length, totale: daSollecitare.totale },
+    sdi_ferme: db.get("SELECT COUNT(*) AS n FROM documenti WHERE stato = 'bozza' AND nyxa_ref IS NOT NULL AND automatico_motivo <> ''").n,
+    stripe: db.getSetting('stripe', {}).attivo ? { contestazioni_aperte: require('./stripe').riepilogo().kpi.contestazioni_aperte } : null,
     banca: { da_confermare: db.get("SELECT COUNT(*) AS n FROM movimenti_banca WHERE stato = 'da_confermare'").n } };
 }
 

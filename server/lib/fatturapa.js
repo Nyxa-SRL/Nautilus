@@ -1,6 +1,5 @@
 // Generazione della fattura elettronica (FatturaPA, tracciato 1.2.2): FPR12 verso privati e aziende, FPA12 verso la PA.
-// Serve per l'invio diretto o tramite un intermediario e come copia di controllo. Con Easyfatt l'XML lo fa Easyfatt
-// (vedi lib/easyfatt.js), ma i dati sono gli stessi: se passa qui, passa anche lì.
+// L'XML va allo SdI tramite Sibill (lib/sdi.js), che assegna da sé nome del file e progressivo d'invio.
 const { el, elAlways, raw, render } = require('./xml');
 const { calcolaTotali, calcolaRate, r2 } = require('./importi');
 

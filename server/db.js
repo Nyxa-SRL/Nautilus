@@ -262,6 +262,53 @@ const MIGRATIONS = [
   ALTER TABLE clienti ADD COLUMN nyxa_assente_dal TEXT;
   ALTER TABLE clienti ADD COLUMN dati_ridotti_il TEXT;
   `,
+  // 5 — via Easyfatt: le fatture vanno allo SdI con Sibill; più conti in banca (Revolut e Sibill); accrediti di Stripe.
+  // Lo stato SdI «esportato» resta per le fatture già passate al programma precedente: Nautilus non le rimanda mai da solo.
+  `
+  ALTER TABLE documenti RENAME COLUMN easyfatt_esportato_il TO esportato_il;
+  ALTER TABLE clienti RENAME COLUMN easyfatt_codice TO codice_esterno;
+  DELETE FROM impostazioni WHERE chiave IN ('easyfatt', 'file_letti');
+
+  ALTER TABLE documenti ADD COLUMN emesso_il TEXT;                 -- quando è stato emesso in Nautilus (vuoto per i vecchi)
+  ALTER TABLE documenti ADD COLUMN nyxa_emessa_il TEXT;            -- data della fattura su Nyxa
+  ALTER TABLE documenti ADD COLUMN sibill_id TEXT;
+  ALTER TABLE documenti ADD COLUMN sdi_inviato_il TEXT;
+  ALTER TABLE documenti ADD COLUMN sdi_invio_iniziato_il TEXT;     -- pieno = invio partito e senza risposta certa
+  ALTER TABLE documenti ADD COLUMN sdi_messaggio TEXT NOT NULL DEFAULT '';
+  ALTER TABLE documenti ADD COLUMN sdi_errore TEXT NOT NULL DEFAULT '';
+  ALTER TABLE documenti ADD COLUMN automatico_motivo TEXT NOT NULL DEFAULT '';  -- perché non è partita da sola
+  ALTER TABLE documenti ADD COLUMN automatico_fermo INTEGER NOT NULL DEFAULT 0; -- fermata a mano
+  ALTER TABLE fatture_ricevute ADD COLUMN sibill_id TEXT;
+  CREATE UNIQUE INDEX documenti_sibill ON documenti(sibill_id) WHERE sibill_id IS NOT NULL;
+  CREATE INDEX fatture_ricevute_sibill ON fatture_ricevute(sibill_id);
+
+  CREATE TABLE stripe_accrediti (
+    id INTEGER PRIMARY KEY, esterno_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, creato TEXT NOT NULL, importo REAL NOT NULL,
+    valuta TEXT NOT NULL DEFAULT 'EUR', stato TEXT NOT NULL DEFAULT 'pending', automatico INTEGER NOT NULL DEFAULT 1,
+    incassato REAL NOT NULL DEFAULT 0, commissioni REAL NOT NULL DEFAULT 0, rimborsi REAL NOT NULL DEFAULT 0,
+    contestazioni REAL NOT NULL DEFAULT 0, altro REAL NOT NULL DEFAULT 0, dettaglio_completo INTEGER NOT NULL DEFAULT 0,
+    errore TEXT NOT NULL DEFAULT '', aggiornato_il TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE stripe_movimenti (
+    id INTEGER PRIMARY KEY, esterno_id TEXT NOT NULL UNIQUE, categoria TEXT NOT NULL, tipo TEXT NOT NULL DEFAULT '',
+    importo REAL NOT NULL, commissione REAL NOT NULL DEFAULT 0, netto REAL NOT NULL, valuta TEXT NOT NULL DEFAULT 'EUR',
+    data TEXT NOT NULL, disponibile_il TEXT, descrizione TEXT NOT NULL DEFAULT '', riferimento TEXT NOT NULL DEFAULT '',
+    pagamento_stripe TEXT, accredito_id INTEGER REFERENCES stripe_accrediti(id) ON DELETE SET NULL,
+    pagamento_id INTEGER REFERENCES pagamenti_online(id) ON DELETE SET NULL
+  );
+  CREATE INDEX stripe_movimenti_data ON stripe_movimenti(data);
+  CREATE INDEX stripe_movimenti_accredito ON stripe_movimenti(accredito_id);
+  CREATE TABLE stripe_contestazioni (
+    id INTEGER PRIMARY KEY, esterno_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, importo REAL NOT NULL, valuta TEXT NOT NULL DEFAULT 'EUR',
+    motivo TEXT NOT NULL DEFAULT '', stato TEXT NOT NULL DEFAULT '', rispondere_entro TEXT, pagamento_stripe TEXT,
+    pagamento_id INTEGER REFERENCES pagamenti_online(id) ON DELETE SET NULL
+  );
+
+  ALTER TABLE movimenti_banca ADD COLUMN conto TEXT NOT NULL DEFAULT '';
+  ALTER TABLE movimenti_banca ADD COLUMN solo_a_mano INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE movimenti_banca ADD COLUMN stripe_accredito_id INTEGER REFERENCES stripe_accrediti(id) ON DELETE SET NULL;
+  CREATE UNIQUE INDEX movimenti_banca_accredito ON movimenti_banca(stripe_accredito_id) WHERE stripe_accredito_id IS NOT NULL;
+  `,
 ];
 
 let db;

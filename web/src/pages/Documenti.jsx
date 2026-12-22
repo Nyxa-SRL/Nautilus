@@ -1,8 +1,8 @@
-// Elenco documenti di vendita, con passaggio a Easyfatt delle fatture emesse.
+// Elenco documenti di vendita. Le fatture vanno allo SdI da sole (server/lib/sdi.js): qui si vede cosa si è fermato e perché.
 import React, { useEffect, useState } from 'react';
 import Icona from '../icone.jsx';
 import { Avviso, Badge, BadgeDa, Btn, Caricamento, Scelta, Tabs, Testata, Vuoto, useApp, useAzione, useDati, vai } from '../ui.jsx';
-import { post, salvaTesto, scarica } from '../api.js';
+import { post, scarica } from '../api.js';
 import { STATI_DOC, STATI_SDI, TIPI_DOC, data, euro, numeroDoc } from '../formato.js';
 
 export default function Documenti({ query = {} }) {
@@ -10,42 +10,35 @@ export default function Documenti({ query = {} }) {
   const [tipo, setTipo] = useState(query.tipo || '');
   const [f, setF] = useState({ q: '', stato: query.stato || '', stato_sdi: query.stato_sdi || '', dal: query.stato_sdi || query.stato ? '' : `${anno}-01-01`, al: '' });
   const [q, setQ] = useState('');
-  const [scelti, setScelti] = useState(new Set());
   useEffect(() => { const t = setTimeout(() => setF((x) => ({ ...x, q })), 250); return () => clearTimeout(t); }, [q]);
   const qs = new URLSearchParams(Object.entries({ ...f, tipo }).filter(([, v]) => v)).toString();
   const { dati, caricamento, ricarica } = useDati(`/documenti?${qs}`);
-  const { dati: daPassare, ricarica: ricaricaDaPassare } = useDati('/documenti?da_easyfatt=1');
+  const { dati: sdi, ricarica: ricaricaSdi } = useDati('/sdi/da-sistemare');
   const [esegui, occupato] = useAzione();
   const { toast } = useApp();
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
 
-  const esporta = async (ids) => {
-    const r = await esegui(() => post('/documenti/easyfatt', { ids }));
-    if (r.percorso) toast(`${r.documenti} documenti scritti in ${r.percorso}: importali in Easyfatt`);
-    else { salvaTesto(r.nomeFile, r.xml); toast(`File ${r.nomeFile} scaricato: importalo in Easyfatt (la cartella di scambio non è impostata)`); }
-    setScelti(new Set()); ricarica(); ricaricaDaPassare();
+  const aggiorna = async () => {
+    const e = await esegui(() => post('/sdi/giro'));
+    const fatto = [e.emesse && `${e.emesse} emesse`, e.inviate && `${e.inviate} inviate allo SdI`, e.aggiornate && `${e.aggiornate} esiti nuovi`, e.importate && `${e.importate} fatture di fornitori`].filter(Boolean);
+    toast(e.errori.length ? e.errori[0] : fatto.length ? fatto.join(', ') : 'Nessuna novità dallo SdI', e.errori.length ? 'errore' : undefined);
+    ricarica(); ricaricaSdi();
   };
-  const tutti = (dati || []).filter((d) => d.stato === 'emesso' && ['fattura', 'nota_credito'].includes(d.tipo));
-  const toggle = (id) => { const s = new Set(scelti); s.has(id) ? s.delete(id) : s.add(id); setScelti(s); };
   const tot = (dati || []).filter((d) => d.stato !== 'bozza' && d.stato !== 'annullato').reduce((t, d) => ({ imp: t.imp + (d.tipo === 'nota_credito' ? -d.imponibile : d.imponibile), tot: t.tot + (d.tipo === 'nota_credito' ? -d.totale : d.totale) }), { imp: 0, tot: 0 });
 
   return (
     <>
       <Testata titolo="Documenti" sotto="Fatture, note di credito, preventivi e proforma">
         <Btn icona="scarica" onClick={() => scarica(`/report/documenti.csv?dal=${f.dal || ''}&al=${f.al || ''}`)}>Registro CSV</Btn>
+        {sdi?.attivo && <Btn icona="aggiorna" onClick={aggiorna} disabled={occupato}>Aggiorna SdI</Btn>}
         <Btn icona="documenti" onClick={() => vai('/documenti/nuovo?tipo=preventivo')}>Preventivo</Btn>
         <Btn v="primario" icona="piu" onClick={() => vai('/documenti/nuovo?tipo=fattura')}>Fattura</Btn>
       </Testata>
 
-      {daPassare?.length > 0 && (
-        <div className="mb"><Avviso tipo="info" icona="invia">
-          <div className="row-wrap"><span className="grow"><b>{daPassare.length} {daPassare.length === 1 ? 'fattura emessa da passare' : 'fatture emesse da passare'} a Easyfatt</b> per l'invio allo SdI.</span>
-            <Btn sm v="primario" icona="invia" disabled={occupato} onClick={() => esporta(daPassare.map((d) => d.id))}>Passa tutte a Easyfatt</Btn></div>
-        </Avviso></div>
-      )}
+      {sdi && <DaSistemare sdi={sdi} />}
 
       <div className="row-wrap mb">
-        <Tabs valore={tipo} onChange={(t) => { setTipo(t); setScelti(new Set()); }} voci={[['', 'Tutti'], ['fattura', 'Fatture'], ['nota_credito', 'Note di credito'], ['preventivo', 'Preventivi'], ['proforma', 'Proforma']]} />
+        <Tabs valore={tipo} onChange={setTipo} voci={[['', 'Tutti'], ['fattura', 'Fatture'], ['nota_credito', 'Note di credito'], ['preventivo', 'Preventivi'], ['proforma', 'Proforma']]} />
       </div>
       <div className="filtri">
         <div className="cerca-campo"><Icona n="cerca" s={16} /><input className="input" placeholder="Cliente, numero, causale…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
@@ -54,7 +47,6 @@ export default function Documenti({ query = {} }) {
         <input className="input" type="date" value={f.dal} onChange={set('dal')} style={{ width: 160 }} title="Dal" />
         <span className="muted">→</span>
         <input className="input" type="date" value={f.al} onChange={set('al')} style={{ width: 160 }} title="Al" />
-        {scelti.size > 0 && <Btn v="primario" icona="invia" disabled={occupato} onClick={() => esporta([...scelti])}>Passa {scelti.size} a Easyfatt</Btn>}
       </div>
 
       <div className="card">
@@ -62,18 +54,16 @@ export default function Documenti({ query = {} }) {
           <>
             <table className="tabella">
               <thead><tr>
-                <th style={{ width: 30 }}><input type="checkbox" aria-label="Seleziona tutte" checked={tutti.length > 0 && tutti.every((d) => scelti.has(d.id))} onChange={(e) => setScelti(new Set(e.target.checked ? tutti.map((d) => d.id) : []))} /></th>
-                <th>Documento</th><th>Data</th><th>Cliente</th><th>Stato</th><th>SdI / Easyfatt</th><th className="num">Imponibile</th><th className="num">Totale</th><th className="num">Da incassare</th>
+                <th>Documento</th><th>Data</th><th>Cliente</th><th>Stato</th><th>SdI</th><th className="num">Imponibile</th><th className="num">Totale</th><th className="num">Da incassare</th>
               </tr></thead>
               <tbody>
                 {dati.map((d) => (
                   <tr key={d.id} className="cliccabile" onClick={() => vai(`/documenti/${d.id}`)}>
-                    <td onClick={(e) => e.stopPropagation()}>{d.stato === 'emesso' && ['fattura', 'nota_credito'].includes(d.tipo) && <input type="checkbox" checked={scelti.has(d.id)} onChange={() => toggle(d.id)} aria-label="Seleziona" />}</td>
                     <td className="nowrap"><b>{TIPI_DOC[d.tipo]}</b> <span className={d.numero == null ? 'faint' : ''}>{numeroDoc(d)}</span>{d.da_nyxa ? <> <Badge c="acqua" nodot>Online</Badge></> : null}</td>
                     <td className="nowrap">{data(d.data)}</td>
                     <td className="ellipsis" style={{ maxWidth: 260 }}>{d.cliente_nome || <span className="faint">—</span>}</td>
                     <td><BadgeDa mappa={STATI_DOC} v={d.stato} /></td>
-                    <td>{d.stato_sdi !== 'non_applicabile' && d.stato !== 'bozza' ? <BadgeDa mappa={STATI_SDI} v={d.stato_sdi} /> : <span className="faint">—</span>}</td>
+                    <td>{d.stato_sdi !== 'non_applicabile' && d.stato !== 'bozza' ? <span title={d.sdi_errore || d.sdi_messaggio || undefined}><BadgeDa mappa={STATI_SDI} v={d.stato_sdi} />{d.sdi_errore && <div className="tiny muted">invio non riuscito</div>}</span> : <span className="faint">—</span>}</td>
                     <td className="num">{euro(d.imponibile)}</td>
                     <td className="num"><b>{euro(d.totale)}</b></td>
                     <td className="num">{d.residuo > 0 ? euro(d.residuo) : <span className="faint">—</span>}</td>
@@ -89,5 +79,34 @@ export default function Documenti({ query = {} }) {
         )}
       </div>
     </>
+  );
+}
+
+/** Quello che il lavoro automatico non ha potuto fare, con il motivo. */
+function DaSistemare({ sdi }) {
+  const [tutte, setTutte] = useState(false);
+  if (!sdi.attivo) return <div className="mb"><Avviso>Le fatture non partono per lo SdI: collega <a href="#/impostazioni/sibill">Sibill</a> per inviarle e ricevere quelle dei fornitori.</Avviso></div>;
+  const voci = [
+    ...sdi.scartate.map((d) => [d, d.stato_sdi === 'scartato' ? 'Scartata' : 'Rifiutata', 'rosso', d.sdi_errore || d.sdi_messaggio || 'Apri la fattura per correggerla e rimandarla']),
+    ...sdi.non_inviate.map((d) => [d, 'Non inviata', 'rosso', d.sdi_errore]),
+    ...sdi.ferme.map((d) => [d, d.automatico_fermo ? 'Fermata da te' : 'Ferma in bozza', 'ambra', d.automatico_fermo ? 'Non si emette da sola finché non la fai ripartire' : d.automatico_motivo]),
+    ...sdi.a_mano.map((d) => [d, 'Da inviare a mano', 'grigio', d.automatico_fermo ? 'Fermata da te' : sdi.automatico ? 'Emessa prima di accendere l\'invio automatico: se non l\'hai già mandata con un altro programma, inviala dalla sua pagina' : 'L\'invio automatico è spento']),
+  ];
+  if (!voci.length) return sdi.ultimo_errore ? <div className="mb"><Avviso tipo="ambra">Ultimo controllo dello SdI: {sdi.ultimo_errore}</Avviso></div> : null;
+  const viste = tutte ? voci : voci.slice(0, 5);
+  return (
+    <div className="card mb">
+      <div className="card-head"><h3>Da sistemare ({voci.length})</h3></div>
+      <table className="tabella"><tbody>{viste.map(([d, t, c, motivo]) => (
+        <tr key={d.id} className="cliccabile" onClick={() => vai(`/documenti/${d.id}`)}>
+          <td className="nowrap"><Badge c={c}>{t}</Badge></td>
+          <td className="nowrap"><b>{TIPI_DOC[d.tipo]}</b> {numeroDoc(d)}</td>
+          <td className="ellipsis" style={{ maxWidth: 200 }}>{d.cliente_nome}</td>
+          <td className="small">{motivo}</td>
+          <td className="num"><b>{euro(d.totale)}</b></td>
+        </tr>
+      ))}</tbody></table>
+      {voci.length > 5 && <div style={{ padding: '8px 16px' }}><Btn sm v="ghost" onClick={() => setTutte(!tutte)}>{tutte ? 'Mostra meno' : `Mostra tutte (${voci.length})`}</Btn></div>}
+    </div>
   );
 }

@@ -21,7 +21,7 @@ export default function Abbonamenti({ query = {} }) {
   const [giro, setGiro] = useState(0);
   return (
     <>
-      <Testata titolo="Abbonamenti" sotto="Privati abbonati e contratti delle aziende su Nyxa, pagamenti online (Revolut Pay)">
+      <Testata titolo="Abbonamenti" sotto="Privati abbonati e contratti delle aziende su Nyxa, pagamenti online (Stripe)">
         <Btn icona="aggiorna" onClick={() => vai('/impostazioni/nyxa')}>Connettore Nyxa</Btn>
         <Btn v="primario" icona="piu" onClick={() => setNuovo(true)}>Nuovo abbonato</Btn>
       </Testata>

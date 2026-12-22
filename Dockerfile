@@ -1,5 +1,5 @@
 # Nautilus in un container: per NAS (Synology, QNAP…) o un server dell'ufficio.
-# I dati restano nel volume /dati; le cartelle di Easyfatt si montano in /easyfatt.
+# I dati restano nel volume /dati.
 FROM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./

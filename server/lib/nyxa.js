@@ -1,10 +1,10 @@
 // Connettore Nyxa: legge dall'API di NYXA Admin le aziende clienti e le loro fatture, e le porta in Nautilus.
 // - Aziende → clienti (riconosciute da nyxa_id, poi P.IVA/CF): si completano solo i campi vuoti.
 // - Fatture Nyxa → fatture in bozza in Nautilus (una riga con descrizione e importo), da controllare ed emettere:
-//   da lì vanno a Easyfatt e allo SdI. Ogni fattura Nyxa si importa una volta sola (nyxa_ref).
+//   da lì vanno allo SdI con Sibill; se il lavoro automatico è acceso, quelle complete si emettono e partono da sole (lib/sdi.js). Ogni fattura Nyxa si importa una volta sola (nyxa_ref).
 // - Facoltativo: quando in Nautilus una fattura importata risulta incassata, la si segna pagata anche in Nyxa.
 // - Privati abbonati → clienti privati con il loro abbonamento (Variante, prezzo, rinnovo, pagamento in sospeso).
-// - Registro dei pagamenti (Revolut Pay) → pagamenti online; una fattura pagata online risulta incassata anche qui.
+// - Registro dei pagamenti (incassi con Stripe) → pagamenti online; una fattura pagata online risulta incassata anche qui.
 // - Messaggi dell'assistenza → ticket (lib/assistenza.js); le risposte ai ticket di Nyxa partono da Nyxa.
 // - Solleciti e mailing list passano dall'API di Nyxa (lib/solleciti.js, rotte /mailing).
 // Autenticazione: token di accesso di lunga durata di NYXA Admin (nyxa_lla_…) con i permessi companies.view,
@@ -153,12 +153,25 @@ function salvaAbbonamento(u, clienteId) {
 
 const TIPI_PAGAMENTO = { subscription: 'Abbonamento', 'subscription-renewal': 'Rinnovo', renewal: 'Rinnovo', 'subscription-overdue': 'Rinnovo in ritardo', 'plan-upgrade': 'Cambio di Variante', invoice: 'Fattura' };
 
-/** Segna incassate le scadenze aperte di un documento (pagamento arrivato da Nyxa). → true se ha cambiato qualcosa */
-function incassaDocumento(docId, quando, nota) {
-  const aperte = db.all('SELECT id FROM scadenze WHERE documento_id = ? AND pagato_il IS NULL', docId);
-  if (!aperte.length) return false;
+/**
+ * Segna incassate le scadenze aperte di un documento (pagamento arrivato da Nyxa). → true se ha cambiato qualcosa.
+ * Con `importo` si chiude solo quello che è stato pagato davvero: il resto della rata rimane da incassare.
+ */
+function incassaDocumento(docId, quando, nota, importo = null) {
+  const aperte = db.all('SELECT * FROM scadenze WHERE documento_id = ? AND pagato_il IS NULL ORDER BY data, id', docId);
+  if (!aperte.length || (importo != null && !(importo > 0))) return false;
   const giorno = String(quando || new Date().toISOString()).slice(0, 10);
-  for (const s of aperte) db.update('scadenze', s.id, { pagato_il: giorno, note: nota });
+  let resto = importo == null ? Infinity : r2(importo);
+  for (const s of aperte) {
+    if (resto < 0.01) break;
+    if (resto > s.importo - 0.01) db.update('scadenze', s.id, { pagato_il: giorno, note: nota });
+    else {
+      db.update('scadenze', s.id, { importo: r2(s.importo - resto) });
+      db.insert('scadenze', { direzione: 'entrata', documento_id: docId, data: s.data, importo: resto, modalita: s.modalita, pagato_il: giorno, note: `${nota} — acconto` });
+      nota = `${nota}, in parte (${resto.toFixed(2)} €)`;
+    }
+    resto = r2(resto - s.importo);
+  }
   const d = db.get('SELECT cliente_id, numero, sezionale FROM documenti WHERE id = ?', docId);
   if (d?.cliente_id) db.insert('attivita', { cliente_id: d.cliente_id, tipo: 'sistema', testo: `Fattura n. ${d.numero}${d.sezionale ? '/' + d.sezionale : ''} incassata: ${nota}` });
   return true;
@@ -177,7 +190,7 @@ function dopoEmissione(docId) {
   const p = db.get("SELECT * FROM pagamenti_online WHERE nyxa_fattura_id = ? AND stato = 'paid' AND soggetto = 'company' ORDER BY pagato_il DESC LIMIT 1", String(ref.invoiceId));
   if (!p) return false;
   db.update('pagamenti_online', p.id, { documento_id: d.id });
-  return incassaDocumento(d.id, p.pagato_il, `pagata online su Nyxa (${p.riferimento || p.fornitore || 'Revolut Pay'})`);
+  return incassaDocumento(d.id, p.pagato_il, `pagata online su Nyxa (${p.riferimento || p.fornitore || 'Stripe'})`, p.importo);
 }
 
 async function sincronizzaPrivati(c, esito, fetchImpl) {
@@ -289,14 +302,14 @@ async function sincronizzaPagamenti(c, esito, fetchImpl) {
         importo: Number(p.amount) || 0, stato: p.status || 'pending', fornitore: p.provider || '', riferimento: p.reference || '',
         creato_il: p.createdAt || null, pagato_il: p.paidAt || null, nyxa_fattura_id: p.invoiceId || null, aggiornato_il: new Date().toISOString(),
       };
-      const es = db.get('SELECT id, stato FROM pagamenti_online WHERE nyxa_id = ?', String(p.id));
+      const es = db.get('SELECT id, stato, documento_id FROM pagamenti_online WHERE nyxa_id = ?', String(p.id));
       if (es) db.update('pagamenti_online', es.id, dati); else { db.insert('pagamenti_online', { ...dati, nyxa_id: String(p.id) }); esito.pagamenti.nuovi++; }
       // Fattura di un'azienda pagata online: incassata anche in Nautilus.
       if (c.incassa_da_nyxa !== false && p.status === 'paid' && p.invoiceId && sog.type === 'company') {
         const d = docDaFatturaNyxa(sog.id, p.invoiceId);
-        if (d) {
+        if (d && !(es?.stato === 'paid' && es.documento_id === d.id)) { // già contato: le letture si accavallano di due giorni
           db.run('UPDATE pagamenti_online SET documento_id = ? WHERE nyxa_id = ?', [d.id, String(p.id)]);
-          if (incassaDocumento(d.id, p.paidAt, `pagata online su Nyxa (${p.reference || p.provider || 'Revolut Pay'})`)) esito.incassate++;
+          if (incassaDocumento(d.id, p.paidAt, `pagata online su Nyxa (${p.reference || p.provider || 'Stripe'})`, Number(p.amount) || 0)) esito.incassate++;
         }
       }
     }
@@ -390,7 +403,9 @@ async function sincronizza(fetchImpl) {
         const ref = JSON.stringify({ companyId: String(a.id), invoiceId: String(inv.id) });
         if (inv.paidAt && c.incassa_da_nyxa !== false) {
           const d = docDaFatturaNyxa(a.id, inv.id);
-          if (d && incassaDocumento(d.id, inv.paidAt, 'risulta pagata su Nyxa')) esito.incassate++;
+          // Se il pagamento è nel registro online fa fede quello, con il suo importo.
+          const online = db.get("SELECT 1 FROM pagamenti_online WHERE nyxa_fattura_id = ? AND stato = 'paid' AND soggetto = 'company'", String(inv.id));
+          if (d && !online && incassaDocumento(d.id, inv.paidAt, 'risulta pagata su Nyxa')) esito.incassate++;
         }
         // Nyxa la sollecita già da sola (rinnovo non pagato C.6, partner D.9)? Allora Nautilus non manda solleciti automatici
         // in più (i Termini prevedono solo quelli di Nyxa al 5°, 10° e 15° giorno). Nyxa vecchia senza il campo: si presume di sì.
@@ -407,7 +422,7 @@ async function sincronizza(fetchImpl) {
           causale: inv.description || `Servizio Nyxa — fattura Nyxa ${inv.number || ''}`.trim(),
           note_interne: `Da Nyxa: fattura ${inv.number || inv.id}${inv.issuedAt ? ` del ${String(inv.issuedAt).slice(0, 10)}` : ''}`,
           righe: [{ descrizione: inv.description || 'Servizio Nyxa', quantita: 1, prezzo, aliquota_perc: aliquota }],
-          nyxa_ref: { companyId: String(a.id), invoiceId: String(inv.id) },
+          nyxa_ref: { companyId: String(a.id), invoiceId: String(inv.id) }, nyxa_emessa_il: inv.issuedAt || null,
         });
         db.run('UPDATE documenti SET sollecitato_da_nyxa = ? WHERE nyxa_ref = ?', [daNyxa, ref]);
         esito.fatture.importate++;
@@ -420,6 +435,8 @@ async function sincronizza(fetchImpl) {
   if (c.importa_contratti !== false) await parte('Contratti', () => sincronizzaContratti(c, esito, fetchImpl));
   if (c.importa_pagamenti !== false) await parte('Pagamenti', () => sincronizzaPagamenti(c, esito, fetchImpl));
   if (c.importa_ticket !== false) await parte('Assistenza', async () => { esito.ticket = await require('./assistenza').daNyxa(fetchImpl); });
+  // Fatture complete: si emettono e partono per lo SdI (dopo i pagamenti, così chi ha già pagato risulta a posto).
+  if (require('./sibill').config().attivo) await parte('SdI', async () => { esito.sdi = await require('./sdi').giro(fetchImpl); });
   if (c.segna_pagate) {
     const pagate = db.all(`SELECT d.id, d.nyxa_ref, MAX(s.pagato_il) AS pagato_il FROM documenti d JOIN scadenze s ON s.documento_id = d.id
       WHERE d.nyxa_ref IS NOT NULL AND d.stato = 'emesso' GROUP BY d.id HAVING SUM(s.pagato_il IS NULL) = 0`);

@@ -22,6 +22,7 @@ import Abbonamenti from './pages/Abbonamenti.jsx';
 import Cassa from './pages/Cassa.jsx';
 import Solleciti from './pages/Solleciti.jsx';
 import Banca from './pages/Banca.jsx';
+import Stripe from './pages/Stripe.jsx';
 import Assistenza from './pages/Assistenza.jsx';
 import Mailing from './pages/Mailing.jsx';
 import Piattaforma from './pages/Piattaforma.jsx';
@@ -34,8 +35,8 @@ const NAV = [
     ['/mailing', 'Mailing list', 'megafono', null, 'ufficio', 'online'], ['/piattaforma', 'Piattaforma', 'scudo', null, 'ufficio'],
   ]],
   ['Fatturazione', [
-    ['/documenti', 'Documenti', 'documenti', null, 'ufficio'], ['/ricezione', 'Ricezione e SdI', 'ricevute', 'ricezione', 'ufficio'], ['/scadenzario', 'Scadenzario', 'scadenze', null, 'ufficio'],
-    ['/solleciti', 'Solleciti', 'campana', 'solleciti', 'ufficio'], ['/banca', 'Banca', 'banca', 'banca', 'ufficio'], ['/cassa', 'Cassa', 'cassa', null, 'ufficio'],
+    ['/documenti', 'Documenti', 'documenti', 'documenti', 'ufficio'], ['/ricezione', 'Ricezione e SdI', 'ricevute', 'ricezione', 'ufficio'], ['/scadenzario', 'Scadenzario', 'scadenze', null, 'ufficio'],
+    ['/solleciti', 'Solleciti', 'campana', 'solleciti', 'ufficio'], ['/banca', 'Banca', 'banca', 'banca', 'ufficio'], ['/stripe', 'Stripe', 'euro', 'stripe', 'ufficio', 'online'], ['/cassa', 'Cassa', 'cassa', null, 'ufficio'],
   ]],
   ['Analisi', [
     ['/rete', 'Rete vendita', 'rete', null, null, 'diretta'], ['/report', 'Report', 'report'], ['/impostazioni', 'Impostazioni', 'impostazioni', null, 'ufficio'],
@@ -65,6 +66,7 @@ function Pagina({ rotta }) {
     case 'cassa': return <Cassa />;
     case 'solleciti': return <Solleciti />;
     case 'banca': return <Banca />;
+    case 'stripe': return <Stripe />;
     case 'assistenza': return <Assistenza id={b ? Number(b) : null} query={rotta.query} />;
     case 'mailing': return <Mailing />;
     case 'piattaforma': return <Piattaforma sezione={b || ''} id={c} query={rotta.query} key={`${b || ''}/${c || ''}`} />;
@@ -153,6 +155,8 @@ export default function App() {
       assistenza: c.assistenza?.aperti || 0,
       solleciti: (c.solleciti?.fatture || 0) + (c.solleciti?.abbonamenti || 0),
       banca: c.banca?.da_confermare || 0,
+      stripe: c.stripe?.contestazioni_aperte || 0,
+      documenti: (c.sdi_ferme || 0) + (c.sdi || []).filter((x) => ['scartato', 'rifiutato'].includes(x.stato_sdi)).reduce((t, x) => t + x.n, 0),
     })).catch(() => {});
   }, [utente, rotta.percorso]);
 

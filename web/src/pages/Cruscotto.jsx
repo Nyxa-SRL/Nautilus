@@ -50,12 +50,13 @@ export default function Cruscotto() {
 
       <div className="grid g4 mb">{kpi.slice(0, 4)}</div>
 
-      {staff && (c.sdi.length > 0 || c.ricevute_da_registrare > 0 || c.notifiche_da_abbinare > 0) && (
+      {staff && (c.sdi.length > 0 || c.sdi_ferme > 0 || c.ricevute_da_registrare > 0 || c.notifiche_da_abbinare > 0) && (
         <div className="card card-pad mb row-wrap" style={{ gap: 18 }}>
           <b className="row"><Icona n="ricevute" s={17} />Fatturazione elettronica</b>
           {c.sdi.map((s) => (
             <a key={s.stato_sdi} href={`#/documenti?stato_sdi=${s.stato_sdi}`} className="row"><BadgeDa mappa={STATI_SDI} v={s.stato_sdi} /><span className="muted">{s.n} {s.n === 1 ? 'documento' : 'documenti'}</span></a>
           ))}
+          {c.sdi_ferme > 0 && <a href="#/documenti" className="row"><Badge c="ambra">Ferme</Badge><span className="muted">{c.sdi_ferme} {c.sdi_ferme === 1 ? 'bozza' : 'bozze'} da completare</span></a>}
           {c.ricevute_da_registrare > 0 && <a href="#/ricezione" className="row"><Badge c="viola">Ricevute</Badge><span className="muted">{c.ricevute_da_registrare} da registrare</span></a>}
           {c.notifiche_da_abbinare > 0 && <a href="#/ricezione?tab=notifiche" className="row"><Badge c="ambra">Ricevute SdI</Badge><span className="muted">{c.notifiche_da_abbinare} da abbinare</span></a>}
         </div>

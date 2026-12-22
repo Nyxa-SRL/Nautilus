@@ -1,7 +1,9 @@
 # Nautilus
 
-CRM locale con fatturazione elettronica e collegamento a **Danea Easyfatt**, con connettore per **Nyxa**.
-Gira sul computer dell'ufficio (nessun cloud): i dati restano in un file SQLite nella cartella `dati/`.
+CRM locale con fatturazione elettronica. Mette insieme **Nyxa** (clienti e vendite), **Stripe** (incassi con carta),
+**Sibill** (SdI e altri conti) e **Revolut Business** (banca).
+Gira sul computer dell'ufficio: l'archivio è un file SQLite nella cartella `dati/`. All'esterno vanno solo le fatture (a Sibill, per lo SdI)
+e le chiamate ai servizi che collegate.
 
 Cosa fa:
 
@@ -9,9 +11,10 @@ Cosa fa:
 - **Documenti**: fatture, note di credito, preventivi e proforma, con PDF, invio per email, incassi e scadenze.
   Sulle fatture con bonifico il PDF porta il **QR di pagamento SEPA** (EPC): il cliente lo inquadra con l'app della banca e trova IBAN, importo e causale.
 - **Fatturazione elettronica**:
-  - *invio*: genera l'XML FatturaPA 1.2.2 (validato) e passa i documenti a Easyfatt, che li firma e li manda allo SdI;
-  - *ricezione*: importa fatture passive (XML e P7M) e ricevute SdI, abbinandole ai documenti emessi.
-- **Banca** (Revolut Business): legge i bonifici in arrivo e li abbina da solo alle fatture aperte quando importo e numero in causale (o chi paga) tornano; gli altri li propone da confermare con un clic.
+  - *invio*: genera l'XML FatturaPA 1.2.2 (validato) e lo manda allo SdI con Sibill; gli esiti tornano da soli;
+  - *ricezione*: le fatture dei fornitori arrivano da Sibill, oppure si caricano a mano (XML e P7M) insieme alle ricevute SdI.
+- **Stripe**: commissioni, rimborsi, contestazioni e accrediti, ognuno collegato al suo movimento in banca.
+- **Banca** (Revolut Business, e gli altri conti tramite Sibill): legge i bonifici in arrivo e li abbina da solo alle fatture aperte quando importo e numero in causale (o chi paga) tornano; gli altri li propone da confermare con un clic.
 - **Scadenzario** di entrate e uscite, **report** di fatturato e vendite con esportazioni CSV.
 - **Cassa**: saldo in banca e previsione settimana per settimana di entrate (fatture e rinnovi degli abbonamenti) e uscite.
 - **Solleciti** di pagamento per aziende e privati: via Nyxa, per email con la fattura in PDF o registrando la telefonata; automatici ai giorni di ritardo scelti.
@@ -24,7 +27,7 @@ Cosa fa:
 ## Requisiti
 
 - [Node.js](https://nodejs.org) **22.13 o successivo**.
-- Windows, macOS o Linux. Per il collegamento con Easyfatt serve lo stesso PC (o una cartella condivisa) su cui gira Easyfatt.
+- Windows, macOS o Linux.
 
 ## Installazione e avvio
 
@@ -47,7 +50,7 @@ npm start
 Nautilus si apre su <http://127.0.0.1:4780>. Al primo avvio si crea l'azienda, si sceglie **come vende** e si crea l'utente amministratore.
 
 **Su un NAS o un server** (Docker): `docker compose up -d --build`, poi `http://IP-DEL-NAS:4780` dai PC dell'ufficio.
-Guida completa, con Nyxa in cloud e le cartelle di Easyfatt: [docs/nas.md](docs/nas.md).
+Guida completa, con Nyxa in cloud: [docs/nas.md](docs/nas.md).
 
 Variabili d'ambiente utili:
 
@@ -107,7 +110,42 @@ Documenti, fatturazione elettronica, scadenzario e report ci sono sempre.
 - **Ufficio**: tutto tranne utenti, posta e backup.
 - **Consulente**: solo i propri clienti e appuntamenti, niente fatturazione.
 
-## Banca: bonifici da Revolut Business
+## Chi fa cosa
+
+| Servizio | Nautilus | Con quale accesso |
+|---|---|---|
+| **Nyxa** | legge clienti, fatture e pagamenti; scrive solleciti, dati fiscali e fatture pagate | token con i permessi scelti |
+| **Stripe** | legge soltanto; a incassare e rimborsare è Nyxa | chiave limitata `rk_…` in lettura |
+| **Sibill** | manda le fatture allo SdI; legge esiti, fatture dei fornitori e conti diversi da Revolut | token API |
+| **Revolut Business** | legge soltanto | chiave API in lettura |
+
+Le chiavi sono salvate cifrate e non escono più da Nautilus. Un servizio che non risponde non ferma gli altri.
+
+## Fatture elettroniche: Sibill
+
+*Impostazioni → Sibill*: token (serve un piano con la fatturazione attiva), **Prova il collegamento**, poi si accende. Da lì in avanti:
+
+1. le fatture di Nyxa **si emettono da sole** quando i dati del cliente ci sono tutti e i conti tornano;
+2. ogni fattura o nota di credito emessa **parte subito per lo SdI**; se Sibill non risponde riprova al giro dopo, senza mandarla due volte;
+3. gli esiti (consegnata, scartata, nel cassetto fiscale) aggiornano la fattura;
+4. le fatture dei fornitori arrivano in *Ricezione*, con le loro scadenze.
+
+Quello che non può andare avanti da solo è in *Documenti → Da sistemare*, con il motivo: dati mancanti, importo pagato diverso dal totale,
+numero già usato, scarto dello SdI. Una fattura scartata si corregge e si rimanda con lo stesso numero, entro 5 giorni.
+Una bozza di Nyxa che non deve partire si ferma dalla sua pagina, dopo che l'automatismo l'ha segnalata.
+
+Le fatture emesse **prima** di accendere il collegamento non partono da sole: potrebbero essere già state mandate con un altro programma.
+Se nell'anno in corso avete fatturato altrove, controllate la numerazione prima di accendere (*Impostazioni → Documenti e numerazione*).
+
+## Incassi con carta: Stripe
+
+In Stripe, *Sviluppatori → Chiavi API → Crea chiave limitata*, con la sola **lettura** di Payouts, Balance transactions, Charges and refunds e Disputes.
+La chiave si incolla in *Impostazioni → Stripe*; le chiavi segrete complete (`sk_…`) sono rifiutate.
+
+La pagina **Stripe** mostra per ogni accredito quanto è stato incassato, le commissioni, i rimborsi e le contestazioni, e se è arrivato in banca.
+Gli incassi delle fatture continuano ad arrivare da Nyxa: da Stripe non si conta niente due volte.
+
+## Banca: Revolut Business e altri conti
 
 Nautilus legge i movimenti del conto con la **Revolut Business API**, in sola lettura, e chiude le fatture pagate con bonifico.
 
@@ -123,12 +161,12 @@ Nautilus legge i movimenti del conto con la **Revolut Business API**, in sola le
 
 Con il **QR di pagamento** sulle fatture la causale arriva già giusta, quindi quasi tutti i bonifici si abbinano da soli.
 Le fatture incassate così risultano pagate anche su Nyxa alla sincronizzazione, se «segna pagate» è acceso.
-I pagamenti online di Nyxa (Revolut Pay) non passano da qui: arrivano già incassati dal connettore Nyxa.
+I pagamenti con carta di Nyxa arrivano già incassati dal connettore: in banca il loro accredito viene riconosciuto e collegato a Stripe.
 
-## Danea Easyfatt
+**Altri conti.** Sempre in *Impostazioni → Banca* si scelgono, tra i conti collegati a Sibill, quelli da leggere. Revolut non va scelto lì: è già letto direttamente.
+Finché su un conto Nautilus non è sicuro di distinguere entrate e uscite, i suoi movimenti si abbinano solo a mano.
 
-Lo scambio con Easyfatt passa per file nel formato ufficiale Easyfatt-XML e per le cartelle delle fatture elettroniche.
-Configurazione e procedure sono in [docs/easyfatt.md](docs/easyfatt.md).
+I giroconti tra i conti letti vengono ignorati.
 
 ## Connettore Nyxa
 
@@ -137,7 +175,7 @@ pagamenti online, solleciti, assistenza e mailing list.
 
 1. In NYXA Admin create un **token di accesso di lunga durata** (`nyxa_lla_…`) con i permessi:
    - `companies.view`: legge le aziende, che diventano clienti;
-   - `billing.view`: legge fatture (in Nautilus diventano bozze da controllare ed emettere), abbonati privati e registro dei pagamenti;
+   - `billing.view`: legge fatture (in Nautilus diventano bozze; con Sibill attivo le complete si emettono da sole), abbonati privati e registro dei pagamenti;
    - `billing.manage`: per i solleciti via Nyxa, per segnare pagate su Nyxa le fatture incassate in Nautilus e per rimandare a Nyxa i dati fiscali delle aziende;
    - `support.manage`: per l'assistenza (legge le richieste, risponde da Nautilus);
    - `campaigns.manage`: per la mailing list e il phishing simulato;
@@ -157,7 +195,7 @@ Cosa arriva da Nyxa:
   Una fattura già pagata online su Nyxa risulta incassata appena emessa.
 - **Abbonati privati**: solo chi paga o deve pagare (non gli account gratuiti). Diventano clienti privati con il loro abbonamento:
   piano, prezzo, rinnovo, ritardi e tentativi di addebito. La pagina *Abbonamenti* mostra ricavo ricorrente (MRR), sospesi, nuovi e disdetti.
-- **Pagamenti online** (Revolut Pay): registro con esportazione CSV dei corrispettivi (IVA scorporata).
+- **Pagamenti online** (Stripe): registro con esportazione CSV dei corrispettivi (IVA scorporata).
   Per un privato che chiede la fattura, *Fai la fattura* la prepara dal pagamento.
   Come trattare gli incassi dei privati (corrispettivi o fattura) va verificato con il commercialista.
 - **Assistenza**: le richieste del modulo contatti, del portale e della Suite diventano ticket. Le risposte partono da Nyxa,
@@ -176,7 +214,7 @@ e il ruolo che serve in Nautilus; ogni modifica finisce nel registro con il nome
 campagne di phishing, importa l'elenco delle persone (che vale come elenco completo: chi non c'è viene messo in uscita),
 sospende e riattiva, crea rivenditori. Restano apposta sul pannello di Nyxa: eliminazioni definitive (che il token non può fare),
 listini, configurazione, clip, sviluppo ed esploratore del database. I mesi chiusi si fatturano da qui: la fattura nasce su Nyxa
-e arriva subito in Nautilus come bozza da emettere.
+e arriva subito in Nautilus.
 
 Le funzioni di Nautilus che parlano con Nyxa richiedono la versione di Nyxa con le API del gestionale
 (`/billing/ledger`, `/billing/subscribers`, solleciti).

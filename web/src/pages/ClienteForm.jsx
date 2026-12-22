@@ -89,7 +89,7 @@ export default function ClienteForm({ cliente, onChiudi, onSalvato }) {
         <div className="sezione-form">Altro</div>
         <Campo label="Etichette" className={ha('diretta') ? 'c6' : 'c12'} hint="Separate da virgola: fiera, vip, condominio…"><Input {...campo('tag')} /></Campo>
         {ha('diretta') && <Campo label="Da dove arriva" className="c6"><Input {...campo('fonte')} placeholder="Passaparola, fiera, sito…" list="fonti" /></Campo>}
-        <datalist id="fonti">{['Passaparola', 'Fiera', 'Sito web', 'Telefonata', 'Nominativo raccolto', 'Social', 'Nyxa', 'Easyfatt'].map((x) => <option key={x} value={x} />)}</datalist>
+        <datalist id="fonti">{['Passaparola', 'Fiera', 'Sito web', 'Telefonata', 'Nominativo raccolto', 'Social', 'Nyxa'].map((x) => <option key={x} value={x} />)}</datalist>
         <Campo label="Note" className="c12"><Area {...campo('note')} rows={3} /></Campo>
         <div className="c12 row-wrap" style={{ gap: 20 }}>
           <Spunta label="Consenso privacy raccolto" checked={v.privacy_consenso} onChange={(x) => set('privacy_consenso', x)} />

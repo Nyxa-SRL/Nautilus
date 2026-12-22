@@ -1,0 +1,259 @@
+// Fatture elettroniche, dall'inizio alla fine e senza passaggi a mano (tramite Sibill, lib/sibill.js):
+//   1. emettiDaNyxa   le fatture arrivate da Nyxa complete e coerenti si emettono da sole;
+//   2. inviaPendenti  le fatture e note di credito emesse partono per lo SdI;
+//   3. aggiornaStati  si legge l'esito (consegnata, mancata consegna, scartata, rifiutata);
+//   4. scaricaPassive le fatture dei fornitori entrano in «Ricevute» con le loro scadenze.
+// Ci si ferma solo quando manca un dato o qualcosa non torna: il motivo resta scritto sul documento.
+//
+// Una fattura non deve mai arrivare due volte allo SdI. Per questo:
+//   - prima di ogni invio si cerca su Sibill se quel numero c'è già;
+//   - l'inizio dell'invio si scrive nel DB prima della chiamata: se la risposta non arriva (rete, computer spento)
+//     il giro dopo controlla su Sibill e, se la fattura c'è, la riconosce invece di rimandarla;
+//   - da sole partono solo le fatture emesse dopo l'accensione (`automatico_dal`): quelle di prima possono essere già
+//     state mandate con un altro programma, quindi si inviano a mano, una per una.
+const db = require('../db');
+const sibill = require('./sibill');
+const documenti = require('./documenti');
+const { datiFatturazioneMancanti } = require('./validazione');
+const { testoXml } = require('./fatturaRicevuta');
+const { isoDate } = require('./importi');
+
+const errore = (status, msg, extra) => Object.assign(new Error(msg), { status, ...extra });
+const euro = (n) => `${Number(n).toFixed(2).replace('.', ',')} €`;
+const adesso = () => new Date().toISOString();
+const ATTESA_INCERTO = 10 * 60e3; // prima di rimandare una fattura dall'esito incerto si dà a Sibill il tempo di mostrarla
+const STATI = { PENDING_ISSUE: 'inviato', CREATED: 'inviato', SENT: 'inviato', DELIVERED: 'consegnato', NOT_DELIVERED: 'mancata_consegna', DISCARDED: 'scartato', REFUSED: 'rifiutato', DRAFT: 'da_inviare' };
+const TIPI = { fattura: 'INVOICE', nota_credito: 'CREDIT_NOTE' };
+
+/** Porta sul documento quello che Sibill dice della fattura. → true se lo stato è cambiato */
+function registraEsito(id, s) {
+  const d = db.get('SELECT * FROM documenti WHERE id = ?', id);
+  const testo = String(s.delivery_status || '').trim();
+  let stato = STATI[s.status] || d.stato_sdi;
+  if (/decorrenza/i.test(testo) && stato === 'consegnato') stato = 'decorrenza_termini';
+  // Accettata dalla PA (ricevuta caricata a mano) o decorsi i termini: «consegnata» non riporta indietro.
+  if (stato === 'consegnato' && ['accettato', 'decorrenza_termini'].includes(d.stato_sdi)) stato = d.stato_sdi;
+  db.update('documenti', id, {
+    sibill_id: s.id, stato_sdi: stato, sdi_messaggio: testo, sdi_nome_file: s.file_name || undefined,
+    // «Bozza» subito dopo l'invio può voler dire che Sibill la sta ancora lavorando: l'invio resta aperto e si ricontrolla.
+    sdi_invio_iniziato_il: s.status === 'DRAFT' ? undefined : null,
+    sdi_inviato_il: s.status === 'DRAFT' ? undefined : d.sdi_inviato_il || adesso(),
+    sdi_errore: s.status === 'DRAFT' ? 'Su Sibill la fattura è rimasta in bozza: non è partita per lo SdI' : '', aggiornato_il: adesso(),
+  });
+  if (stato === d.stato_sdi) return false;
+  if (['scartato', 'rifiutato'].includes(stato)) db.log('sdi', `${d.tipo === 'fattura' ? 'Fattura' : 'Nota di credito'} n. ${d.numero}${d.sezionale ? '/' + d.sezionale : ''} ${stato === 'scartato' ? 'scartata dallo SdI' : 'rifiutata dal destinatario'}${testo ? `: ${testo}` : ''}`, 'avviso');
+  return true;
+}
+
+const inCorso = new Set();
+
+/** Manda una fattura emessa allo SdI. `aggiornaDati`: rilegge i dati del cliente (invio a mano dopo una correzione). */
+async function invia(id, { aggiornaDati = false } = {}, fetchImpl) {
+  if (!sibill.config().attivo) throw errore(400, 'Sibill è spento: accendilo in Impostazioni → Sibill per inviare le fatture allo SdI');
+  if (inCorso.has(id)) throw errore(409, 'L\'invio di questa fattura è già in corso');
+  inCorso.add(id);
+  try {
+    let d = documenti.carica(id);
+    if (!d) throw errore(404, 'Documento non trovato');
+    if (!TIPI[d.tipo]) throw errore(400, 'Allo SdI vanno solo fatture e note di credito');
+    if (d.stato !== 'emesso') throw errore(409, 'Emetti il documento prima di inviarlo');
+    if (!['da_inviare', 'scartato', 'rifiutato'].includes(d.stato_sdi)) throw errore(409, d.stato_sdi === 'esportato' ? 'Questa fattura è stata gestita con un altro programma: se allo SdI non è mai arrivata, riportala prima a «Da inviare»' : 'Questa fattura è già stata inviata');
+    const incerto = d.sdi_invio_iniziato_il;
+    const fresco = incerto && Date.now() - Date.parse(incerto) < ATTESA_INCERTO;
+    try {
+      const anno = d.anno || Number(d.data.slice(0, 4));
+      const simili = (await sibill.cercaEmessi(d.numero_completo, anno, fetchImpl))
+        .filter((s) => String(s.number) === String(d.numero_completo) && s.type === TIPI[d.tipo] && s.direction !== 'RECEIVED');
+      for (const s of simili) {
+        const stesso = Math.abs(Number(s.gross_amount?.amount) - d.totale) < 0.01 && String(s.creation_date).slice(0, 10) === d.data;
+        const nostro = s.id === d.sibill_id || (incerto && stesso);
+        if (!nostro) throw errore(409, `Su Sibill c'è già ${d.tipo === 'fattura' ? 'una fattura' : 'una nota di credito'} con il numero ${d.numero_completo} del ${anno}: controlla la numerazione prima di inviare`, { sicuro: true });
+        if (!['DRAFT', 'DISCARDED', 'REFUSED'].includes(s.status)) { registraEsito(id, s); return documenti.carica(id); }
+        if (s.status === 'DRAFT' && incerto && fresco) throw errore(409, 'Sibill sta ancora lavorando la fattura: tra qualche minuto Nautilus ricontrolla');
+        // Scartata, rifiutata o rimasta in bozza: per riusare lo stesso numero Sibill vuole che si tolga la vecchia.
+        await sibill.eliminaDocumento(s.id, fetchImpl);
+        db.update('documenti', id, { sibill_id: null, sdi_nome_file: null });
+      }
+      if (incerto && !simili.length && fresco) {
+        throw errore(409, 'L\'ultimo invio è rimasto senza risposta: tra qualche minuto Nautilus controlla su Sibill e, se serve, riprova');
+      }
+      if (aggiornaDati) d = documenti.aggiornaCliente(id);
+      const { xml } = documenti.xmlFatturaPA(id);
+      // Tra la ricerca e l'invio un'altra persona può aver cambiato lo stato a mano.
+      if (!['da_inviare', 'scartato', 'rifiutato'].includes(db.get('SELECT stato_sdi FROM documenti WHERE id = ?', id).stato_sdi)) throw errore(409, 'Lo stato della fattura è cambiato: controllala prima di inviarla');
+      db.update('documenti', id, { sdi_invio_iniziato_il: adesso(), sdi_errore: '' });
+      let s;
+      try { s = await sibill.emettiFattura(xml, fetchImpl); }
+      catch (e) { if (e.sicuro) db.update('documenti', id, { sdi_invio_iniziato_il: null }); throw e; }
+      registraEsito(id, s);
+      return documenti.carica(id);
+    } catch (e) {
+      db.update('documenti', id, { sdi_errore: String(e.message).slice(0, 1000) });
+      throw e;
+    }
+  } finally { inCorso.delete(id); }
+}
+
+/** L'invio automatico riguarda questo documento? */
+function automatica(d, c = sibill.config()) {
+  return !!(c.attivo && c.invio_automatico !== false && c.automatico_dal && d && d.stato === 'emesso' && TIPI[d.tipo]
+    && d.stato_sdi === 'da_inviare' && !d.automatico_fermo && d.emesso_il && d.emesso_il >= c.automatico_dal);
+}
+
+async function inviaPendenti(fetchImpl) {
+  const c = sibill.config();
+  const esito = { inviate: 0, errori: [] };
+  for (const d of db.all("SELECT * FROM documenti WHERE stato = 'emesso' AND stato_sdi = 'da_inviare' AND emesso_il IS NOT NULL ORDER BY data, tipo, numero").filter((x) => automatica(x, c))) {
+    try { if ((await invia(d.id, {}, fetchImpl)).stato_sdi !== 'da_inviare') esito.inviate++; }
+    catch (e) {
+      esito.errori.push(`N. ${d.numero}${d.sezionale ? '/' + d.sezionale : ''}: ${e.message}`);
+      if (e.status === 502) break; // Sibill non risponde o rifiuta il token: inutile insistere con le altre
+    }
+  }
+  return esito;
+}
+
+/** Appena emesso a mano: parte subito, se l'invio automatico è acceso. Un errore resta scritto sul documento. */
+async function dopoEmissione(id, fetchImpl) {
+  if (!automatica(db.get('SELECT * FROM documenti WHERE id = ?', id))) return false;
+  try { await invia(id, {}, fetchImpl); return true; } catch { return false; }
+}
+
+// ── Fatture di Nyxa ──
+/** Perché una bozza arrivata da Nyxa non può partire da sola ('' = può partire). */
+function motivoFermo(d) {
+  if (!d.cliente_id) return 'Manca il cliente';
+  const cliente = db.get('SELECT * FROM clienti WHERE id = ?', d.cliente_id);
+  const mancanti = datiFatturazioneMancanti(cliente || {});
+  if (mancanti.length) return `Al cliente mancano: ${mancanti.join(', ')}`;
+  if (!(d.imponibile > 0)) return 'L\'importo è zero o negativo';
+  const az = db.getSetting('azienda', {});
+  if (!az.partita_iva || !az.ragione_sociale) return 'Completa i dati della tua azienda in Impostazioni';
+  let ref = {}; try { ref = JSON.parse(d.nyxa_ref); } catch { /* resta vuoto */ }
+  const pagamenti = db.all("SELECT * FROM pagamenti_online WHERE nyxa_fattura_id = ? AND soggetto = 'company' AND stato IN ('paid','refunded')", String(ref.invoiceId || ''));
+  if (pagamenti.some((p) => p.stato === 'refunded')) return 'Il pagamento online di questa fattura è stato rimborsato: decidi se emetterla';
+  const pagato = pagamenti.find((p) => p.stato === 'paid');
+  if (pagato && Math.abs(pagato.importo - d.da_pagare) >= 0.01) {
+    const senzaIva = Math.abs(pagato.importo - d.imponibile) < 0.01 && d.iva > 0;
+    return `Online sono stati pagati ${euro(pagato.importo)}, ma la fattura è di ${euro(d.da_pagare)}${senzaIva ? ': Nyxa ha incassato l\'importo senza IVA' : ''}. Controlla prima di emetterla`;
+  }
+  return '';
+}
+
+function emettiDaNyxa() {
+  const c = sibill.config();
+  const esito = { emesse: 0, ferme: 0, errori: [] };
+  if (!c.attivo || c.emetti_nyxa === false || !c.automatico_dal) return esito;
+  for (const d of db.all("SELECT * FROM documenti WHERE stato = 'bozza' AND tipo = 'fattura' AND nyxa_ref IS NOT NULL AND automatico_fermo = 0 AND nyxa_emessa_il >= ? ORDER BY nyxa_emessa_il, id", c.automatico_dal)) {
+    let motivo = motivoFermo(d);
+    if (!motivo) {
+      try {
+        db.tx(() => {
+          // La data fiscale è quella di oggi: i numeri devono restare in ordine di data.
+          db.update('documenti', d.id, { data: isoDate(new Date()) });
+          documenti.emetti(d.id);
+        });
+        require('./nyxa').dopoEmissione(d.id);
+        esito.emesse++;
+        continue;
+      } catch (e) { motivo = e.message; }
+    }
+    esito.ferme++;
+    if (motivo !== d.automatico_motivo) {
+      db.update('documenti', d.id, { automatico_motivo: motivo });
+      db.log('sdi', `Fattura di Nyxa ferma in bozza (#${d.id}): ${motivo}`, 'avviso');
+    }
+  }
+  return esito;
+}
+
+/** Ferma o fa ripartire il lavoro automatico su un documento. */
+function ferma(id, fermo = true) {
+  if (!db.get('SELECT 1 FROM documenti WHERE id = ?', id)) throw errore(404, 'Documento non trovato');
+  db.update('documenti', id, { automatico_fermo: fermo ? 1 : 0 });
+  return documenti.carica(id);
+}
+
+// ── Esiti ──
+async function aggiornaStati(fetchImpl) {
+  const esito = { controllate: 0, aggiornate: 0, errori: [] };
+  // In viaggio; e le consegnate alla PA, che per qualche settimana può ancora rifiutarle.
+  const elenco = db.all(`SELECT id, sibill_id FROM documenti WHERE sibill_id IS NOT NULL AND (stato_sdi IN ('da_inviare','inviato')
+    OR (stato_sdi = 'consegnato' AND json_extract(cliente, '$.tipo') = 'pa' AND sdi_inviato_il >= ?)) ORDER BY sdi_inviato_il LIMIT 300`, new Date(Date.now() - 45 * 864e5).toISOString());
+  for (const d of elenco) {
+    if (inCorso.has(d.id)) continue;
+    try {
+      esito.controllate++;
+      if (registraEsito(d.id, await sibill.documento(d.sibill_id, fetchImpl))) esito.aggiornate++;
+    } catch (e) { esito.errori.push(`Esito #${d.id}: ${e.message}`); if (e.status === 502) break; }
+  }
+  return esito;
+}
+
+// ── Fatture dei fornitori ──
+async function scaricaPassive(fetchImpl) {
+  const { importaFatturaPassiva } = require('./ricezione');
+  const c = sibill.config();
+  const esito = { lette: 0, importate: 0, errori: [] };
+  // Si guarda la data della fattura, che può arrivare con molto ritardo: si rileggono gli ultimi 4 mesi e si saltano quelle già viste.
+  const quattroMesi = new Date(Date.now() - 120 * 864e5).toISOString().slice(0, 10);
+  const dal = [c.passive_dal || quattroMesi, quattroMesi].sort().pop();
+  const viste = new Set([...db.all('SELECT sibill_id FROM fatture_ricevute WHERE sibill_id IS NOT NULL').map((r) => r.sibill_id), ...db.getSetting('sibill_saltate', [])]);
+  const saltate = [];
+  for (const s of await sibill.ricevuti(dal, fetchImpl)) {
+    // Le autofatture emesse da noi per Sibill sono «ricevute», e gli scontrini o i documenti generici non hanno un XML.
+    if (viste.has(s.id) || s.is_e_invoice === false || !['INVOICE', 'CREDIT_NOTE', 'DEBIT_NOTE', 'PARCEL'].includes(s.type)) continue;
+    esito.lette++;
+    try {
+      const nome = s.file_name || `sibill_${s.id}.xml`;
+      const esiti = importaFatturaPassiva(testoXml(await sibill.xmlFattura(s.id, fetchImpl), nome), nome, 'sibill');
+      for (const e of esiti) if (e.id) db.update('fatture_ricevute', e.id, { sibill_id: s.id });
+      if (!esiti.some((e) => e.id)) saltate.push(s.id);
+      esito.importate += esiti.filter((e) => e.esito === 'importato').length;
+    } catch (e) { esito.errori.push(`Fattura ${s.number || s.id}: ${e.message}`); }
+  }
+  if (saltate.length) db.setSetting('sibill_saltate', [...db.getSetting('sibill_saltate', []), ...saltate].slice(-2000));
+  if (esito.importate) db.log('ricezione', `${esito.importate} fatture dei fornitori scaricate da Sibill`);
+  return esito;
+}
+
+// ── Il giro completo ──
+let giroInCorso = null;
+/** Tutto in fila; una parte che non riesce non ferma le altre. Due giri insieme diventano uno. */
+function giro(fetchImpl) {
+  if (!giroInCorso) giroInCorso = eseguiGiro(fetchImpl).finally(() => { giroInCorso = null; });
+  return giroInCorso;
+}
+async function eseguiGiro(fetchImpl) {
+  const c = sibill.config();
+  if (!c.attivo) throw errore(400, 'Sibill è spento: accendilo in Impostazioni → Sibill');
+  const out = { emesse: 0, ferme: 0, inviate: 0, controllate: 0, aggiornate: 0, importate: 0, errori: [] };
+  const parte = async (nome, fn) => {
+    try { const { errori = [], ...r } = await fn(); Object.assign(out, r); out.errori.push(...errori); }
+    catch (e) { out.errori.push(`${nome}: ${e.message}`); }
+  };
+  await parte('Fatture di Nyxa', () => emettiDaNyxa());
+  await parte('Invio', () => inviaPendenti(fetchImpl));
+  await parte('Esiti', () => aggiornaStati(fetchImpl));
+  if (c.scarica_passive !== false) await parte('Fatture dei fornitori', () => scaricaPassive(fetchImpl));
+  const err = out.errori.join(' · ').slice(0, 1500);
+  if (err && err !== c.ultimo_errore) db.log('sdi', err, 'avviso'); // lo stesso errore a ogni giro si scrive una volta sola
+  sibill.aggiorna({ ultimo_giro: adesso(), ultimo_errore: err });
+  return out;
+}
+
+/** Cosa aspetta una mano: bozze ferme, invii non riusciti, scartate, vecchie fatture da inviare a mano. */
+function daSistemare() {
+  const c = sibill.config();
+  const base = `SELECT d.id, d.tipo, d.numero, d.sezionale, d.data, d.totale, d.stato, d.stato_sdi, d.automatico_motivo, d.automatico_fermo, d.sdi_errore, d.sdi_messaggio, d.emesso_il,
+    COALESCE(NULLIF(json_extract(d.cliente, '$.ragione_sociale'), ''), trim(COALESCE(json_extract(d.cliente,'$.cognome'),'') || ' ' || COALESCE(json_extract(d.cliente,'$.nome'),''))) AS cliente_nome FROM documenti d WHERE`;
+  return {
+    attivo: !!c.attivo, automatico: !!(c.attivo && c.invio_automatico !== false), automatico_dal: c.automatico_dal || null, ultimo_giro: c.ultimo_giro || null, ultimo_errore: c.ultimo_errore || '',
+    ferme: c.attivo ? db.all(`${base} d.stato = 'bozza' AND d.nyxa_ref IS NOT NULL AND (d.automatico_motivo <> '' OR d.automatico_fermo = 1) ORDER BY d.id DESC LIMIT 200`) : [],
+    non_inviate: c.attivo ? db.all(`${base} d.stato = 'emesso' AND d.stato_sdi = 'da_inviare' AND d.sdi_errore <> '' ORDER BY d.id DESC LIMIT 200`) : [],
+    scartate: db.all(`${base} d.stato_sdi IN ('scartato','rifiutato') ORDER BY d.id DESC LIMIT 200`),
+    a_mano: c.attivo ? db.all(`${base} d.stato = 'emesso' AND d.stato_sdi = 'da_inviare' AND d.sdi_errore = '' ORDER BY d.id DESC LIMIT 200`).filter((d) => !automatica(d, c)) : [],
+  };
+}
+
+module.exports = { invia, inviaPendenti, automatica, dopoEmissione, emettiDaNyxa, motivoFermo, ferma, aggiornaStati, scaricaPassive, giro, daSistemare, registraEsito };

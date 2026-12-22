@@ -1,4 +1,4 @@
-// Ciclo completo: cliente → fattura → emissione → XML FatturaPA (validato con l'XSD ufficiale) → Easyfatt-XML →
+// Ciclo completo: cliente → fattura → emissione → XML FatturaPA (validato con l'XSD ufficiale) →
 // ricevute SdI → fatture passive (anche .p7m) → nota di credito.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -9,7 +9,6 @@ const { db, dir, impostaAzienda, pivaValida } = require('./helper');
 const clienti = require('../server/lib/clienti');
 const documenti = require('../server/lib/documenti');
 const ricezione = require('../server/lib/ricezione');
-const easyfatt = require('../server/lib/easyfatt');
 const fatturaRicevuta = require('../server/lib/fatturaRicevuta');
 const fatturapa = require('../server/lib/fatturapa');
 
@@ -101,26 +100,7 @@ test('preventivo → fattura', () => {
   documenti.elimina(f.id);
 });
 
-test('Easyfatt-XML: export nella cartella di scambio e rilettura', () => {
-  const scambio = path.join(dir, 'easyfatt');
-  db.setSetting('easyfatt', { ...db.getSetting('easyfatt'), cartella_scambio: scambio });
-  const out = documenti.esportaEasyfatt([fattura.id]);
-  assert.ok(fs.existsSync(out.percorso) && out.percorso.endsWith('.DefXml'));
-  const { documenti: letti } = easyfatt.leggiDocumenti(out.xml);
-  assert.strictEqual(letti.length, 1);
-  assert.strictEqual(letti[0].tipo, 'fattura');
-  assert.strictEqual(letti[0].totale, fattura.totale);
-  assert.strictEqual(letti[0].cliente.partita_iva, cliente.partita_iva);
-  assert.strictEqual(letti[0].righe[0].aliquota_perc, 22);
-  assert.ok(out.xml.includes('<CustomerEInvoiceDestCode>M5UXCR1</CustomerEInvoiceDestCode>'));
-  assert.ok(out.xml.includes('<Payments>'));
-  const d = documenti.carica(fattura.id);
-  assert.strictEqual(d.stato_sdi, 'esportato');
-  assert.strictEqual(db.get('SELECT easyfatt_codice FROM clienti WHERE id = ?', cliente.id).easyfatt_codice, `NAU${String(cliente.id).padStart(5, '0')}`);
-  assert.throws(() => documenti.esportaEasyfatt([documenti.crea({ tipo: 'fattura', cliente_id: cliente.id, righe: [{ descrizione: 'y', prezzo: 1 }] }).id]), /Emetti/);
-});
-
-test('anagrafiche da CSV di Easyfatt: nuovi e completati senza doppioni', () => {
+test('anagrafiche da CSV: nuovi e completati senza doppioni', () => {
   const csv = '﻿Cod.;Denominazione;Indirizzo;Cap;Città;Prov.;Partita Iva;Codice fiscale;e-mail;Pec;Cod. destinatario Fatt. elettr.\r\n'
     + `E001;Rossi & Figli S.n.c.;;;;;${cliente.partita_iva};;;rossi@pec.test;\r\n`
     + `E002;"Bianchi; Verdi S.r.l.";Corso Italia 5;50100;Firenze;FI;${pivaValida('5555555555')};;info@bv.test;;ABC1234\r\n`
@@ -129,7 +109,10 @@ test('anagrafiche da CSV di Easyfatt: nuovi e completati senza doppioni', () => 
   assert.strictEqual(esito.esito, 'importato', esito.messaggio);
   const r = db.get('SELECT * FROM clienti WHERE id = ?', cliente.id);
   assert.strictEqual(r.pec, 'rossi@pec.test', 'campo vuoto completato');
-  assert.strictEqual(r.easyfatt_codice, `NAU${String(cliente.id).padStart(5, '0')}`, 'il codice già presente non si sovrascrive');
+  assert.strictEqual(r.codice_esterno, 'E001', 'il codice dell\'altro programma si ricorda');
+  const { leggiAnagraficheCsv, esportaAnagraficheCsv } = require('../server/lib/anagraficheCsv');
+  const riletto = leggiAnagraficheCsv(esportaAnagraficheCsv([r]))[0];
+  assert.deepStrictEqual([riletto.codice_esterno, riletto.ragione_sociale, riletto.partita_iva], ['E001', r.ragione_sociale, r.partita_iva], 'il CSV esportato si rilegge');
   const bv = db.get("SELECT * FROM clienti WHERE ragione_sociale = 'Bianchi; Verdi S.r.l.'");
   assert.ok(bv && bv.codice_destinatario === 'ABC1234' && bv.comune === 'Firenze');
   const sbagliata = db.get("SELECT * FROM clienti WHERE ragione_sociale = 'Partita sbagliata Srl'");
@@ -189,14 +172,3 @@ test('fattura passiva firmata .p7m (DER e Base64)', { skip: spawnSync('openssl',
   assert.strictEqual(fatturaRicevuta.estraiDaP7m(fs.readFileSync(ber)).toString('utf8'), xml);
 });
 
-test('lettura delle cartelle: solo i file nuovi', () => {
-  const cartella = path.join(dir, 'ricevute');
-  fs.mkdirSync(cartella, { recursive: true });
-  db.setSetting('easyfatt', { ...db.getSetting('easyfatt'), cartella_ricevute: cartella });
-  const { xml, nomeFile } = fatturaFornitore(43);
-  fs.writeFileSync(path.join(cartella, nomeFile), xml);
-  fs.writeFileSync(path.join(cartella, 'leggimi.txt'), 'ignorato');
-  const primo = ricezione.leggiCartelle().filter((e) => e.esito === 'importato');
-  assert.strictEqual(primo.length, 1);
-  assert.strictEqual(ricezione.leggiCartelle().length, 0, 'al secondo giro non rilegge');
-});

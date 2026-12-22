@@ -112,7 +112,7 @@ test('ruolo consulente: vede solo il suo, niente fatturazione', async () => {
   assert.strictEqual((await chiama('PUT', '/impostazioni/azienda', { ragione_sociale: 'Hack' }, { ck })).status, 403);
 });
 
-test('documenti via API: PDF, XML, Easyfatt', async () => {
+test('documenti via API: PDF e XML', async () => {
   impostaAzienda();
   const c = (await chiama('POST', '/clienti', { tipo: 'azienda', ragione_sociale: 'Idro Srl', partita_iva: pivaValida('4444444444'), indirizzo: 'Via Mare 2', cap: '16100', comune: 'Genova', provincia: 'GE' })).data.cliente;
   const d = (await chiama('POST', '/documenti', { tipo: 'fattura', cliente_id: c.id, righe: [{ descrizione: 'Manutenzione', prezzo: 150, aliquota_perc: 22 }] })).data;
@@ -124,12 +124,11 @@ test('documenti via API: PDF, XML, Easyfatt', async () => {
   assert.strictEqual(Buffer.from(await pdfRes.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
   const xml = await chiama('GET', `/documenti/${d.id}/xml`);
   assert.match(xml.data, /<FormatoTrasmissione>FPR12<\/FormatoTrasmissione>/);
-  const daPassare = (await chiama('GET', '/documenti?da_easyfatt=1')).data;
-  assert.ok(daPassare.some((x) => x.id === d.id));
-  const ex = await chiama('POST', '/documenti/easyfatt', { ids: [d.id] });
-  assert.strictEqual(ex.status, 200);
-  assert.match(ex.data.xml, /EasyfattDocuments/, 'senza cartella configurata l\'XML torna indietro');
-  assert.strictEqual((await chiama('GET', '/documenti?da_easyfatt=1')).data.length, 0);
+  // Con Sibill spento la fattura resta da inviare, e lo si dice.
+  assert.strictEqual(e.data.stato_sdi, 'da_inviare');
+  const invio = await chiama('POST', `/documenti/${d.id}/invia-sdi`);
+  assert.strictEqual(invio.status, 400);
+  assert.match(invio.data.errore, /Sibill è spento/);
   const cr = (await chiama('GET', '/cruscotto')).data;
   assert.ok(cr.fatturato.anno >= 150 && cr.incassi.da_incassare >= 183);
 });

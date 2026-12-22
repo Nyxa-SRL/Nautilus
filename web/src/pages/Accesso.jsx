@@ -54,7 +54,7 @@ export default function Accesso({ primoAvvio, onEntrato }) {
         <div className="row" style={{ gap: 12 }}><Marchio s={38} /><b style={{ color: '#fff', fontSize: 20, letterSpacing: '.02em' }}>Nautilus</b></div>
         <div>
           <h1>Clienti, vendite e fatture elettroniche in un posto solo.</h1>
-          <p>Gira su questo computer e parla con Danea Easyfatt: le fatture partono verso lo SdI, quelle ricevute tornano qui.</p>
+          <p>Gira su questo computer: le fatture partono da sole verso lo SdI, quelle dei fornitori arrivano qui e i bonifici si abbinano da soli.</p>
         </div>
         <svg className="spirale" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 12a20 20 0 1 0 20 20c0-6-4.5-10.5-10-10.5S32 26 32 31.5a5.5 5.5 0 0 0 11 0" fill="none" stroke="#5fd4cf" strokeWidth="2" /></svg>
         <small style={{ color: '#6f8ca0' }}>I dati restano nella cartella «dati» di questo computer.</small>

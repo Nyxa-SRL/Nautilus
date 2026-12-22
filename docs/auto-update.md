@@ -27,17 +27,13 @@ Log: `dati/auto-update.log` (nella cartella dell'app sul NAS).
    deploy key in sola lettura o un token fine-grained con permesso
    `contents: read` solo su `AirPlr/SimpCRM`. Non mettere token o
    chiavi dentro la repo.
-2. **Sposta i percorsi locali fuori da `docker-compose.yml`**: quelli
-   di Easyfatt (`/volume1/Danea/...`) vanno in
+2. **Tieni le tue modifiche fuori da `docker-compose.yml`**: porte,
+   percorsi e variabili del tuo NAS vanno in
    `docker-compose.override.yml` (copia
-   `docker-compose.override.yml.example` in
-   `docker-compose.override.yml` sul NAS e adatta i percorsi),
-   e `docker-compose.yml` va riportato uguale alla repo
-   (`git checkout -- docker-compose.yml` dopo aver copiato i percorsi).
-   Altrimenti l'updater vedrà l'albero sporco e salterà sempre
-   gli aggiornamenti. Il file `.example` è solo un modello:
-   non committare il tuo `docker-compose.override.yml` con i
-   percorsi del tuo NAS.
+   `docker-compose.override.yml.example`), e `docker-compose.yml`
+   resta uguale alla repo. Altrimenti l'updater vedrà l'albero sporco
+   e salterà sempre gli aggiornamenti. Non committare il tuo
+   `docker-compose.override.yml`.
 3. **Prova a mano una volta**: `sh scripts/auto-update.sh`,
    poi controlla `dati/auto-update.log` e `http://IP-DEL-NAS:4780`.
 4. **Programmalo ogni 5 minuti**:

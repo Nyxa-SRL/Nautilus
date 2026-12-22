@@ -1,4 +1,4 @@
-# Nautilus sul NAS. Adattate i percorsi a sinistra dei «:» alle vostre cartelle condivise.
+# Nautilus sul NAS.
 services:
   nautilus:
     build: .
@@ -14,5 +14,3 @@ services:
       TZ: Europe/Rome
     volumes:
       - ./dati:/dati                                   # database, chiave dei segreti, backup
-      - /volume1/Danea/Nautilus:/easyfatt/scambio      # cartella di scambio vista anche da Easyfatt
-      - /volume1/Danea/FattureElettroniche:/easyfatt/ricevute:ro   # fatture e ricevute SdI scaricate da Easyfatt

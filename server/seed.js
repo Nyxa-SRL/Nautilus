@@ -23,12 +23,15 @@ const DEFAULT_SETTINGS = {
     ],
   },
   appuntamenti: { tipologie: ['Dimostrazione', 'Assistenza', 'Consumabili', 'Consulenza', 'Altro'], durata_minuti: 60 },
-  easyfatt: {
-    cartella_scambio: '', // cartella dove Nautilus scrive gli Easyfatt-XML e da cui legge esportazioni e fatture ricevute
-    cartella_ricevute: '', // fatture passive (XML/P7M) e ricevute SdI: si leggono da qui
-    controllo_automatico_minuti: 0, // 0 = solo a mano
-    codice_cliente_da_nautilus: true,
+  // Sibill: fatture elettroniche allo SdI (invio, esiti, fatture dei fornitori) e conti in banca diversi da Revolut.
+  // Il token si salva cifrato. `automatico_dal` si scrive all'accensione: partono da sole solo le fatture da quel momento in poi.
+  sibill: {
+    attivo: false, ambiente: 'production', token: '', azienda_id: '', azienda_nome: '', azienda_piva: '',
+    invio_automatico: true, emetti_nyxa: true, automatico_dal: null,
+    scarica_passive: true, passive_dal: null, leggi_conti: false, conti: [], sync_automatico_minuti: 15,
   },
+  // Stripe: sola lettura (chiave limitata rk_…). Gli incassi li fa Nyxa, qui si leggono commissioni, rimborsi, contestazioni e accrediti.
+  stripe: { attivo: false, chiave: '', sync_automatico_minuti: 60, giorni_iniziali: 90 },
   nyxa: {
     attivo: false, url: '', token: '', // il token si salva cifrato (lib/segreti.js)
     importa_aziende: true, importa_fatture: true, segna_pagate: false, ultimo_sync: null,

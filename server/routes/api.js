@@ -14,7 +14,11 @@ const report = require('../lib/report');
 const nyxa = require('../lib/nyxa');
 const email = require('../lib/email');
 const pdf = require('../lib/pdf');
-const easyfatt = require('../lib/easyfatt');
+const { esportaAnagraficheCsv } = require('../lib/anagraficheCsv');
+const sdi = require('../lib/sdi');
+const sibill = require('../lib/sibill');
+const stripe = require('../lib/stripe');
+const banca = require('../lib/banca');
 const assistenza = require('../lib/assistenza');
 const solleciti = require('../lib/solleciti');
 const cassa = require('../lib/cassa');
@@ -77,7 +81,7 @@ r.post('/clienti/doppioni', tutti, (req, res) => res.json(clienti.possibiliDoppi
 r.post('/clienti', tutti, (req, res) => res.status(201).json(clienti.crea(req.body || {}, req.utente)));
 r.get('/clienti/export.csv', ufficio, (req, res) => {
   const { clienti: elenco } = clienti.elenco({ ...req.query, limite: 100000 }, req.utente);
-  res.type('text/csv').attachment('clienti.csv').send(easyfatt.esportaAnagraficheCsv(elenco));
+  res.type('text/csv').attachment('clienti.csv').send(esportaAnagraficheCsv(elenco));
 });
 r.get('/clienti/:id', tutti, (req, res) => {
   const c = clienti.scheda(id(req), req.utente);
@@ -204,10 +208,9 @@ r.get('/documenti', ufficio, (req, res) => {
   if (q.cliente_id) { where.push('d.cliente_id = @cli'); p.cli = Number(q.cliente_id); }
   if (q.dal) { where.push('d.data >= @dal'); p.dal = q.dal; }
   if (q.al) { where.push('d.data <= @al'); p.al = q.al; }
-  if (q.da_easyfatt) where.push("d.stato = 'emesso' AND d.easyfatt_esportato_il IS NULL AND d.tipo IN ('fattura','nota_credito')");
   if (q.q) { where.push("(json_extract(d.cliente, '$.ragione_sociale') LIKE @q OR CAST(d.numero AS TEXT) = @qn OR d.causale LIKE @q)"); p.q = `%${q.q}%`; p.qn = q.q; }
   const righe = db.all(`SELECT d.id, d.tipo, d.sezionale, d.anno, d.numero, d.data, d.stato, d.stato_sdi, d.cliente_id, d.imponibile, d.iva, d.totale, d.da_pagare,
-      d.easyfatt_esportato_il, d.email_inviata_il, d.nyxa_ref IS NOT NULL AS da_nyxa,
+      d.sdi_errore, d.sdi_messaggio, d.automatico_motivo, d.automatico_fermo, d.email_inviata_il, d.nyxa_ref IS NOT NULL AS da_nyxa,
       COALESCE(NULLIF(json_extract(d.cliente, '$.ragione_sociale'), ''), trim(COALESCE(json_extract(d.cliente,'$.cognome'),'') || ' ' || COALESCE(json_extract(d.cliente,'$.nome'),'')), c.ragione_sociale) AS cliente_nome,
       (SELECT COALESCE(SUM(importo),0) FROM scadenze s WHERE s.documento_id = d.id AND s.pagato_il IS NULL) AS residuo
     FROM documenti d LEFT JOIN clienti c ON c.id = d.cliente_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
@@ -215,17 +218,18 @@ r.get('/documenti', ufficio, (req, res) => {
   res.json(righe);
 });
 r.post('/documenti', ufficio, (req, res) => res.status(201).json(documenti.crea(req.body || {}, req.utente.id)));
-r.post('/documenti/easyfatt', ufficio, (req, res) => {
-  const out = documenti.esportaEasyfatt((req.body?.ids || []).map(Number));
-  res.json({ nomeFile: out.nomeFile, percorso: out.percorso, documenti: out.documenti, xml: out.percorso ? undefined : out.xml });
-});
 r.get('/documenti/:id', ufficio, (req, res) => { const d = documenti.carica(id(req)); if (!d) throw errore(404, 'Documento non trovato'); res.json(d); });
 r.put('/documenti/:id', ufficio, (req, res) => res.json(documenti.modifica(id(req), req.body || {})));
 r.delete('/documenti/:id', ufficio, (req, res) => { documenti.elimina(id(req)); res.json({ ok: true }); });
-r.post('/documenti/:id/emetti', ufficio, (req, res) => {
+// Emettere vuol dire anche mandare allo SdI, se l'invio automatico è acceso: un errore dell'invio resta scritto sul documento.
+r.post('/documenti/:id/emetti', ufficio, async (req, res) => {
   const d = documenti.emetti(id(req));
-  res.json(nyxa.dopoEmissione(d.id) ? documenti.carica(d.id) : d);
+  nyxa.dopoEmissione(d.id);
+  await sdi.dopoEmissione(d.id);
+  res.json(documenti.carica(d.id));
 });
+r.post('/documenti/:id/invia-sdi', ufficio, async (req, res) => res.json(await sdi.invia(id(req), { aggiornaDati: true })));
+r.post('/documenti/:id/fermo', ufficio, (req, res) => res.json(sdi.ferma(id(req), req.body?.fermo !== false)));
 r.post('/documenti/:id/converti', ufficio, (req, res) => res.status(201).json(documenti.converti(id(req), req.body?.verso, req.utente.id)));
 r.post('/documenti/:id/duplica', ufficio, (req, res) => {
   const d = documenti.carica(id(req));
@@ -235,10 +239,6 @@ r.post('/documenti/:id/duplica', ufficio, (req, res) => {
 r.post('/documenti/:id/stato-sdi', ufficio, (req, res) => res.json(documenti.impostaStatoSdi(id(req), req.body?.stato, req.body?.identificativo)));
 r.get('/documenti/:id/xml', ufficio, (req, res) => {
   const out = documenti.xmlFatturaPA(id(req));
-  res.type('application/xml').attachment(out.nomeFile).send(out.xml);
-});
-r.get('/documenti/:id/easyfatt', ufficio, (req, res) => {
-  const out = documenti.esportaEasyfatt([id(req)], { scrivi: false });
   res.type('application/xml').attachment(out.nomeFile).send(out.xml);
 });
 r.get('/documenti/:id/pdf', ufficio, async (req, res) => {
@@ -312,7 +312,6 @@ r.post('/ricezione/carica', ufficio, express.json({ limit: '60mb' }), (req, res)
   const esiti = files.flatMap((f) => ricezione.importaFile(Buffer.from(String(f.contenuto || ''), 'base64'), String(f.nome || 'file.xml')));
   res.json(esiti);
 });
-r.post('/ricezione/cartelle', ufficio, (req, res) => res.json(ricezione.leggiCartelle()));
 r.get('/notifiche-sdi', ufficio, (req, res) => res.json(db.all(`SELECT n.*, d.numero, d.sezionale, d.tipo AS tipo_doc FROM notifiche_sdi n LEFT JOIN documenti d ON d.id = n.documento_id
   WHERE (@libere = 0 OR n.documento_id IS NULL) ORDER BY n.ricevuta_il DESC LIMIT 500`, [{ libere: req.query.libere ? 1 : 0 }])));
 r.put('/notifiche-sdi/:id', ufficio, (req, res) => {
@@ -345,7 +344,7 @@ r.get('/report/acquisti.csv', ufficio, (req, res) => {
 });
 
 // ── Impostazioni ───────────────────────────────────────────────────────────────
-const SEZIONI = ['azienda', 'documenti', 'followup', 'appuntamenti', 'easyfatt', 'sdi', 'vendite', 'solleciti', 'assistenza'];
+const SEZIONI = ['azienda', 'documenti', 'followup', 'appuntamenti', 'sdi', 'vendite', 'solleciti', 'assistenza'];
 r.get('/impostazioni', tutti, (req, res) => res.json(Object.fromEntries(SEZIONI.map((s) => [s, db.getSetting(s, DEFAULT_SETTINGS[s])]))));
 r.put('/impostazioni/:sezione', ufficio, (req, res) => {
   const s = req.params.sezione;
@@ -365,7 +364,6 @@ r.put('/impostazioni/:sezione', ufficio, (req, res) => {
     for (const k of ['urgente', 'alta', 'normale', 'bassa']) { const n = Number(req.body.sla_ore[k]); if (!(n > 0 && n <= 24 * 30)) throw errore(400, `Tempo di risposta per la priorità ${k} non valido`); req.body.sla_ore[k] = n; }
     if (req.body.categorie) req.body.categorie = [...new Set(req.body.categorie.map((c) => String(c).trim().slice(0, 60)).filter(Boolean))];
   }
-  if (s === 'easyfatt') for (const k of ['cartella_scambio', 'cartella_ricevute']) if (req.body?.[k] && !path.isAbsolute(req.body[k])) throw errore(400, 'Indica il percorso completo della cartella (es. C:\\Easyfatt\\Scambio)');
   const val = { ...db.getSetting(s, DEFAULT_SETTINGS[s]), ...(req.body || {}) };
   db.setSetting(s, val);
   res.json(val);
@@ -373,26 +371,38 @@ r.put('/impostazioni/:sezione', ufficio, (req, res) => {
 r.get('/impostazioni/email', ufficio, (req, res) => res.json(email.pubblica()));
 r.put('/impostazioni/email', admin, (req, res) => res.json(email.salvaConfig(req.body || {})));
 r.post('/impostazioni/email/prova', admin, async (req, res) => { await email.invia({ a: req.body?.a, oggetto: 'Prova da Nautilus', testo: 'Il server di posta è configurato correttamente.' }); res.json({ ok: true }); });
-r.get('/cartelle/verifica', ufficio, (req, res) => {
-  const p = String(req.query.percorso || '');
-  let esito;
-  try { fs.accessSync(p, fs.constants.R_OK | fs.constants.W_OK); esito = { ok: fs.statSync(p).isDirectory(), messaggio: 'Cartella raggiungibile in lettura e scrittura' }; }
-  catch { esito = { ok: false, messaggio: 'Cartella non trovata o senza permessi' }; }
-  res.json(esito);
+// ── Sibill: fatture elettroniche allo SdI, fatture dei fornitori, conti in banca (lib/sibill.js, lib/sdi.js) ──
+r.get('/sibill', ufficio, (req, res) => res.json(sibill.pubblica()));
+r.put('/sibill', admin, (req, res) => res.json(sibill.salvaConfig(req.body || {})));
+r.post('/sibill/prova', admin, async (req, res) => res.json(await sibill.prova()));
+r.get('/sibill/conti', admin, async (req, res) => res.json(await sibill.conti()));
+r.get('/sdi/da-sistemare', ufficio, (req, res) => res.json(sdi.daSistemare()));
+r.post('/sdi/giro', ufficio, async (req, res) => res.json(await sdi.giro()));
+
+// ── Stripe, in sola lettura (lib/stripe.js) ──
+r.get('/stripe', ufficio, (req, res) => res.json(stripe.pubblica()));
+r.put('/stripe', admin, (req, res) => res.json(stripe.salvaConfig(req.body || {})));
+r.post('/stripe/prova', admin, async (req, res) => res.json(await stripe.prova()));
+r.post('/stripe/sincronizza', ufficio, async (req, res) => res.json(await stripe.sincronizza()));
+r.get('/stripe/riepilogo', ufficio, (req, res) => res.json(stripe.riepilogo(req.query)));
+r.get('/stripe/movimenti', ufficio, (req, res) => res.json(stripe.movimenti(req.query)));
+r.get('/stripe/movimenti.csv', ufficio, (req, res) => {
+  const righe = stripe.movimenti(req.query).map((m) => ({ ...m, data: m.data.slice(0, 10) }));
+  res.type('text/csv').attachment('movimenti-stripe.csv').send(report.csv(righe, [['data', 'Data'], ['categoria', 'Tipo'], ['cliente_nome', 'Cliente'], ['descrizione', 'Descrizione'], ['riferimento', 'Riferimento'], ['importo', 'Importo'], ['commissione', 'Commissione'], ['netto', 'Netto'], ['valuta', 'Valuta'], ['esterno_id', 'Id Stripe']]));
 });
 
-// Connettore Nyxa
-// ── Banca: movimenti di Revolut Business e abbinamento alle fatture (lib/revolut.js, lib/banca.js) ──
+// ── Banca: movimenti di Revolut e dei conti di Sibill, abbinamento alle fatture (lib/banca.js) ──
 r.get('/banca/revolut', ufficio, (req, res) => res.json(require('../lib/revolut').pubblica()));
 r.put('/banca/revolut', admin, (req, res) => res.json(require('../lib/revolut').salvaConfig(req.body || {})));
 r.post('/banca/revolut/prova', admin, async (req, res) => res.json(await require('../lib/revolut').prova()));
-r.get('/banca/movimenti', ufficio, (req, res) => res.json(require('../lib/banca').elenco(req.query)));
-r.post('/banca/sincronizza', ufficio, async (req, res) => res.json(await require('../lib/banca').sincronizza()));
-r.post('/banca/riabbina', ufficio, (req, res) => res.json(require('../lib/banca').abbinaAperti({ automatico: require('../lib/revolut').config().abbina_automatico !== false })));
-r.post('/banca/movimenti/:id/conferma', ufficio, (req, res) => res.json(require('../lib/banca').conferma(id(req), req.body || {}, req.utente)));
-r.post('/banca/movimenti/:id/annulla', ufficio, (req, res) => res.json(require('../lib/banca').annulla(id(req))));
-r.post('/banca/movimenti/:id/ignora', ufficio, (req, res) => res.json(require('../lib/banca').ignora(id(req), req.body?.ignorato !== false)));
+r.get('/banca/movimenti', ufficio, (req, res) => res.json(banca.elenco(req.query)));
+r.post('/banca/sincronizza', ufficio, async (req, res) => res.json(await banca.sincronizza()));
+r.post('/banca/riabbina', ufficio, (req, res) => res.json(banca.abbinaAperti({ automatico: banca.automaticoAcceso() })));
+r.post('/banca/movimenti/:id/conferma', ufficio, (req, res) => res.json(banca.conferma(id(req), req.body || {}, req.utente)));
+r.post('/banca/movimenti/:id/annulla', ufficio, (req, res) => res.json(banca.annulla(id(req))));
+r.post('/banca/movimenti/:id/ignora', ufficio, (req, res) => res.json(banca.ignora(id(req), req.body?.ignorato !== false)));
 
+// Connettore Nyxa
 r.get('/nyxa', ufficio, (req, res) => res.json(nyxa.pubblica()));
 r.put('/nyxa', admin, (req, res) => res.json(nyxa.salvaConfig(req.body || {})));
 r.post('/nyxa/prova', admin, async (req, res) => res.json(await nyxa.prova()));
