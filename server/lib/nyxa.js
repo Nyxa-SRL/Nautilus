@@ -119,7 +119,7 @@ function clienteDaAzienda(a) {
     nyxa_id: String(a.id), tipo: 'azienda',
     ragione_sociale: b.legalName || a.legalName || a.name || '',
     partita_iva: b.vat || a.vatNumber || a.vat || '', codice_fiscale: b.fiscalCode || a.fiscalCode || '',
-    codice_destinatario: b.sdi || a.sdi || '', pec: b.pec || a.pec || '',
+    nazione: a.country || '', codice_destinatario: b.sdi || a.sdi || '', pec: b.pec || a.pec || '',
     ...scomponiIndirizzo(b.billingAddress || b.seat || a.address || ''),
     email: a.contactEmail || '', telefono: a.contactPhone || '', fonte: 'Nyxa', tag: a.kind === 'school' ? 'nyxa,scuola' : 'nyxa',
   };
@@ -412,16 +412,19 @@ async function sincronizza(fetchImpl) {
         const daNyxa = inv.autoDunning === false ? 0 : 1;
         db.run('UPDATE documenti SET sollecitato_da_nyxa = ? WHERE nyxa_ref = ? AND sollecitato_da_nyxa <> ?', [daNyxa, ref, daNyxa]);
         if (!cliente || db.get('SELECT 1 FROM documenti WHERE nyxa_ref = ?', ref)) continue;
-        // L'importo in Nyxa è il totale da incassare: se è IVA inclusa (impostazione) si scorpora.
-        const aliquota = c.aliquota_perc ?? 22;
-        const prezzo = c.importi_iva_inclusa ? r2(inv.amount / (1 + aliquota / 100)) : Number(inv.amount);
+        // Nyxa calcola l'IVA con Stripe secondo il paese del cliente (`inv.tax`) e in quel caso `amount` è l'imponibile.
+        // Senza calcolo (Nyxa vecchia) valgono l'aliquota delle impostazioni e, se l'importo è IVA inclusa, lo scorporo.
+        const aliquota = inv.tax ? Number(inv.tax.rate) || 0 : c.aliquota_perc ?? 22;
+        const prezzo = c.importi_iva_inclusa && !inv.tax ? r2(inv.amount / (1 + aliquota / 100)) : Number(inv.amount);
+        const natura = inv.tax && !aliquota
+          ? { natura: 'N2.1', riferimento_normativo: `${inv.tax.reason === 'reverse_charge' ? 'Inversione contabile' : 'Operazione non soggetta'} - art. 7-ter DPR 633/72` } : {};
         documenti.crea({
           // La data fiscale è quella di emissione in Nautilus (la numerazione deve restare in ordine di data):
           // la data di Nyxa resta nelle note.
           tipo: 'fattura', cliente_id: cliente.id,
           causale: inv.description || `Servizio Nyxa — fattura Nyxa ${inv.number || ''}`.trim(),
           note_interne: `Da Nyxa: fattura ${inv.number || inv.id}${inv.issuedAt ? ` del ${String(inv.issuedAt).slice(0, 10)}` : ''}`,
-          righe: [{ descrizione: inv.description || 'Servizio Nyxa', quantita: 1, prezzo, aliquota_perc: aliquota }],
+          righe: [{ descrizione: inv.description || 'Servizio Nyxa', quantita: 1, prezzo, aliquota_perc: aliquota, ...natura }],
           nyxa_ref: { companyId: String(a.id), invoiceId: String(inv.id) }, nyxa_emessa_il: inv.issuedAt || null,
         });
         db.run('UPDATE documenti SET sollecitato_da_nyxa = ? WHERE nyxa_ref = ?', [daNyxa, ref]);

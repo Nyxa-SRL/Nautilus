@@ -126,6 +126,8 @@ function motivoFermo(d) {
   const cliente = db.get('SELECT * FROM clienti WHERE id = ?', d.cliente_id);
   const mancanti = datiFatturazioneMancanti(cliente || {});
   if (mancanti.length) return `Al cliente mancano: ${mancanti.join(', ')}`;
+  // Per l'estero cambiano natura IVA, bollo e adempimenti: una persona controlla ed emette.
+  if ((cliente.nazione || 'IT') !== 'IT') return `Cliente estero (${cliente.nazione}): controlla IVA e dati, poi emettila a mano`;
   if (!(d.imponibile > 0)) return 'L\'importo è zero o negativo';
   const az = db.getSetting('azienda', {});
   if (!az.partita_iva || !az.ragione_sociale) return 'Completa i dati della tua azienda in Impostazioni';

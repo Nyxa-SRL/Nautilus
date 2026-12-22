@@ -142,9 +142,12 @@ test('connettore Nyxa: aziende e fatture da un server Nyxa finto', async () => {
   finto.get('/api/admin/me', (req, res) => res.json({ name: 'Integrazione Nautilus', permissions: ['companies.view', 'billing.manage'] }));
   finto.get('/api/admin/companies', (req, res) => res.json([
     { id: 'az1', name: 'Studio Delta', contactEmail: 'delta@test.it', partnerFlow: { contract: { billing: { legalName: 'Studio Delta S.r.l.', vat: pivaValida('3333333333'), sdi: 'KRRH6B9', billingAddress: 'Via Po 4' } } } },
+    { id: 'az2', name: 'Muster GmbH', country: 'DE', vatNumber: 'DE123456789', address: 'Hauptstrasse 1, Berlin' },
     { id: 'demo', name: 'Demo', isDemo: true },
   ]));
   finto.get('/api/admin/companies/az1/invoices', (req, res) => res.json({ invoices: [{ id: 'i1', number: '2026/0007', description: 'Canone NYXA Business — novembre', amount: 240, issuedAt: '2026-11-30T10:00:00Z', paidAt: null }] }));
+  // IVA calcolata da Nyxa con Stripe: azienda tedesca con partita IVA, inversione contabile.
+  finto.get('/api/admin/companies/az2/invoices', (req, res) => res.json({ invoices: [{ id: 'i2', number: '2026/0008', description: 'Canone', amount: 708, tax: { country: 'DE', rate: 0, amount: 0, total: 708, reason: 'reverse_charge' }, issuedAt: '2026-12-22T10:00:00Z', paidAt: null }] }));
   finto.post('/api/admin/companies/az1/import/preview', async (req, res) => {
     const fd = await new Request('http://x', { method: 'POST', headers: { 'content-type': req.get('content-type') }, body: req, duplex: 'half' }).formData();
     res.json({ tipo: req.is('multipart/form-data') ? 'multipart' : 'altro', righe: (await fd.get('file').text()).trim().split('\n').length });
@@ -159,12 +162,20 @@ test('connettore Nyxa: aziende e fatture da un server Nyxa finto', async () => {
     assert.ok(!JSON.stringify(db.getSetting('nyxa')).includes(token), 'nel DB il token è cifrato');
     assert.strictEqual((await chiama('POST', '/nyxa/prova')).data.profilo, 'Integrazione Nautilus');
     const s1 = (await chiama('POST', '/nyxa/sincronizza')).data;
-    assert.deepStrictEqual([s1.aziende.nuove, s1.fatture.importate], [1, 1]);
+    assert.deepStrictEqual([s1.aziende.nuove, s1.fatture.importate], [2, 2]);
     const s2 = (await chiama('POST', '/nyxa/sincronizza')).data;
     assert.deepStrictEqual([s2.aziende.nuove, s2.fatture.importate], [0, 0], 'niente doppioni al secondo giro');
     const cli = db.get("SELECT * FROM clienti WHERE nyxa_id = 'az1'");
     assert.ok(cli.ragione_sociale === 'Studio Delta S.r.l.' && cli.codice_destinatario === 'KRRH6B9');
-    const bozza = db.get('SELECT * FROM documenti WHERE nyxa_ref IS NOT NULL');
+    const de = db.get("SELECT d.*, r.aliquota_perc, r.natura, r.riferimento_normativo FROM documenti d JOIN documento_righe r ON r.documento_id = d.id JOIN clienti c ON c.id = d.cliente_id WHERE c.nyxa_id = 'az2'");
+    assert.deepStrictEqual([de.imponibile, de.iva, de.natura], [708, 0, 'N2.1']);
+    assert.match(de.riferimento_normativo, /Inversione contabile/);
+    assert.match(require('../server/lib/sdi').motivoFermo(de), /Cliente estero \(DE\)/);
+    const { genera } = require('../server/lib/fatturapa');
+    const estera = genera({ ...require('../server/lib/documenti').carica(de.id), data: '2026-12-22', numero: 1, cliente: db.get("SELECT * FROM clienti WHERE nyxa_id = 'az2'") }, db.getSetting('azienda')).xml;
+    assert.match(estera, /<IdPaese>DE<\/IdPaese>\s*<IdCodice>123456789<\/IdCodice>/);
+    assert.match(estera, /<CodiceDestinatario>XXXXXXX</);
+    const bozza = db.get("SELECT d.* FROM documenti d JOIN clienti c ON c.id = d.cliente_id WHERE c.nyxa_id = 'az1' AND d.nyxa_ref IS NOT NULL");
     assert.ok(bozza.stato === 'bozza' && bozza.imponibile === 240 && bozza.note_interne.includes('2026-11-30'));
     // emessa e incassata in Nautilus → segnata pagata in Nyxa
     db.run("UPDATE clienti SET cap = '20100', comune = 'Milano' WHERE id = ?", cli.id);

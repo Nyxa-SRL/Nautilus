@@ -195,6 +195,8 @@ Cosa arriva da Nyxa:
   Una fattura già pagata online su Nyxa risulta incassata appena emessa.
 - **Abbonati privati**: solo chi paga o deve pagare (non gli account gratuiti). Diventano clienti privati con il loro abbonamento:
   piano, prezzo, rinnovo, ritardi e tentativi di addebito. La pagina *Abbonamenti* mostra ricavo ricorrente (MRR), sospesi, nuovi e disdetti.
+- **IVA delle fatture di Nyxa**: vale quella calcolata da Nyxa con Stripe per il paese del cliente; l'aliquota nelle impostazioni serve solo
+  se manca. Le fatture a clienti esteri arrivano senza IVA (natura N2.1) e restano in bozza: si controllano e si emettono a mano.
 - **Pagamenti online** (Stripe): registro con esportazione CSV dei corrispettivi (IVA scorporata).
   Per un privato che chiede la fattura, *Fai la fattura* la prepara dal pagamento.
   Come trattare gli incassi dei privati (corrispettivi o fattura) va verificato con il commercialista.
