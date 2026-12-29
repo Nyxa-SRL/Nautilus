@@ -309,6 +309,18 @@ const MIGRATIONS = [
   ALTER TABLE movimenti_banca ADD COLUMN stripe_accredito_id INTEGER REFERENCES stripe_accrediti(id) ON DELETE SET NULL;
   CREATE UNIQUE INDEX movimenti_banca_accredito ON movimenti_banca(stripe_accredito_id) WHERE stripe_accredito_id IS NOT NULL;
   `,
+  // 6 — fatture di Nyxa fino in fondo: numero e scadenza di Nyxa, metodo di pagamento, copia mandata al cliente.
+  // Una fattura incassata qui si segna pagata anche su Nyxa (è quello che attiva il servizio di chi paga con bonifico).
+  `
+  ALTER TABLE documenti ADD COLUMN nyxa_numero TEXT NOT NULL DEFAULT '';
+  ALTER TABLE documenti ADD COLUMN nyxa_metodo TEXT NOT NULL DEFAULT '';      -- 'card' | 'transfer' | '' (non detto)
+  ALTER TABLE documenti ADD COLUMN nyxa_scade_il TEXT;
+  ALTER TABLE documenti ADD COLUMN nyxa_pagata_il TEXT;
+  ALTER TABLE documenti ADD COLUMN email_errore TEXT NOT NULL DEFAULT '';
+  ALTER TABLE documenti ADD COLUMN sibill_pagata INTEGER NOT NULL DEFAULT 0; -- incasso già riportato su Sibill
+  ALTER TABLE pagamenti_online ADD COLUMN fattura_richiesta INTEGER NOT NULL DEFAULT 0; -- privato che ha chiesto la fattura su Nyxa
+  UPDATE impostazioni SET valore = json_set(valore, '$.segna_pagate', json('true')) WHERE chiave = 'nyxa';
+  `,
 ];
 
 let db;

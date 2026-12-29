@@ -57,7 +57,7 @@ function cruscotto(utente) {
     online: { ...online, ultimi_clienti: nuoviClienti, nyxa_attivo: !!nyxa.attivo, nyxa_ultimo_sync: nyxa.ultimo_sync || null },
     abbonamenti, assistenza: require('./assistenza').contatori(utente),
     solleciti: { fatture: daSollecitare.fatture.length, abbonamenti: daSollecitare.abbonamenti.length, totale: daSollecitare.totale },
-    sdi_ferme: db.get("SELECT COUNT(*) AS n FROM documenti WHERE stato = 'bozza' AND nyxa_ref IS NOT NULL AND automatico_motivo <> ''").n,
+    sdi_ferme: db.get("SELECT COUNT(*) AS n FROM documenti WHERE stato = 'bozza' AND automatico_motivo <> ''").n,
     stripe: db.getSetting('stripe', {}).attivo ? { contestazioni_aperte: require('./stripe').riepilogo().kpi.contestazioni_aperte } : null,
     banca: { da_confermare: db.get("SELECT COUNT(*) AS n FROM movimenti_banca WHERE stato = 'da_confermare'").n } };
 }

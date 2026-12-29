@@ -166,3 +166,10 @@ test('errori chiari: chiave sbagliata, collegamento spento', async () => {
   revolut.salvaConfig({ attivo: false });
   await assert.rejects(banca.sincronizza(finto), /Nessun conto collegato/);
 });
+
+test('causale con il numero che il cliente vede su Nyxa', () => {
+  const { citaNumero } = require('../server/lib/banca');
+  const doc = { numero: 12, sezionale: '', anno: 2026, data: '2026-12-01', nyxa_numero: '2026/0007' };
+  for (const c of ['Fattura 2026/0007', 'saldo NYXA 2026-7', 'fattura 12']) assert.ok(citaNumero(c, doc), c);
+  for (const c of ['Fattura 2026/0070', 'rif 12026/7', '2026/07/15', 'bonifico']) assert.ok(!citaNumero(c, doc), c);
+});

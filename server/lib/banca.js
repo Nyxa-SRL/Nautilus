@@ -38,7 +38,7 @@ function citaNumero(causale, doc) {
   // «fattura 12», «fatt. n. 12», «ft 12», «fattura nr 12/2026», «inv 12»; il numero non deve continuare con altre cifre.
   const re = new RegExp(`(?:fattur[ae]|fatt\\.?|ft\\.?|fat\\.?|inv(?:oice)?\\.?|doc\\.?)\\s*(?:n(?:r|um)?\\.?\\s*|°\\s*)?0*${num}(?![0-9])(?:\\s*[/-]\\s*([0-9a-z]+))?`, 'i');
   const m = t.match(re);
-  if (!m) return false;
+  if (!m) return !!doc.nyxa_numero && citaNyxa(t, doc.nyxa_numero);
   const dopo = m[1];
   if (doc.sezionale && dopo && dopo.toLowerCase() === String(doc.sezionale).toLowerCase()) return true;
   const anni = t.match(/\b20\d{2}\b/g);
@@ -46,8 +46,14 @@ function citaNumero(causale, doc) {
   return anni.includes(String(doc.anno || String(doc.data).slice(0, 4)));
 }
 
+/** Il cliente può citare il numero che vede su Nyxa («2026/0007»), diverso da quello della fattura elettronica. */
+function citaNyxa(causale, numero) {
+  const m = /^(20\d{2})\/0*(\d+)$/.exec(numero);
+  return !!m && new RegExp(`(?<!\\d)${m[1]}\\s*[/-]\\s*0*${m[2]}(?!\\d)(?!\\s*[/-]\\s*\\d)`).test(causale);
+}
+
 function scadenzeAperte() {
-  return db.all(`SELECT s.id, s.data, s.importo, s.documento_id, d.numero, d.sezionale, d.anno, d.data AS data_doc, d.cliente_id,
+  return db.all(`SELECT s.id, s.data, s.importo, s.documento_id, d.numero, d.sezionale, d.anno, d.data AS data_doc, d.nyxa_numero, d.cliente_id,
       COALESCE(NULLIF(c.ragione_sociale, ''), trim(c.nome || ' ' || c.cognome), json_extract(d.cliente, '$.ragione_sociale'), '') AS cliente
     FROM scadenze s JOIN documenti d ON d.id = s.documento_id LEFT JOIN clienti c ON c.id = d.cliente_id
     WHERE s.direzione = 'entrata' AND s.pagato_il IS NULL AND d.tipo = 'fattura' AND d.stato = 'emesso'
@@ -63,7 +69,7 @@ function candidati(mov, aperte) {
   for (const s of aperte) { if (!perDoc.has(s.documento_id)) perDoc.set(s.documento_id, []); perDoc.get(s.documento_id).push(s); }
   const out = [];
   for (const rate of perDoc.values()) {
-    const d = { numero: rate[0].numero, sezionale: rate[0].sezionale, anno: rate[0].anno, data: rate[0].data_doc };
+    const d = { numero: rate[0].numero, sezionale: rate[0].sezionale, anno: rate[0].anno, data: rate[0].data_doc, nyxa_numero: rate[0].nyxa_numero };
     const numero_ok = citaNumero(mov.causale, d);
     const nome_ok = nomeSimile(mov.ordinante, rate[0].cliente);
     const base = { documento_id: rate[0].documento_id, numero: `${d.numero}${d.sezionale ? '/' + d.sezionale : ''}`, data_doc: d.data, cliente: rate[0].cliente, numero_ok, nome_ok };
@@ -157,6 +163,8 @@ async function sincronizza(fetchImpl) {
     else sibill.aggiorna({ ultima_lettura_conti: quando });
   }
   if (esito.abbinati) db.log('banca', `${esito.abbinati} bonifici abbinati da soli alle fatture`);
+  // I bonifici riconosciuti arrivano subito a Nyxa, senza aspettare la prossima sincronizzazione: il servizio si attiva da lì.
+  try { esito.errori.push(...(await require('./nyxa').segnaPagate(fetchImpl)).errori); } catch (e) { esito.errori.push(`Nyxa: ${e.message}`); }
   return esito;
 }
 

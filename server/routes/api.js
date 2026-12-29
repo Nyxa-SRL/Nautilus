@@ -448,13 +448,7 @@ r.post('/pagamenti-online/:id/fattura', ufficio, (req, res) => {
   if (x.stato !== 'paid') throw errore(409, 'Si fattura solo un pagamento incassato');
   if (x.documento_id) throw errore(409, 'Questo pagamento ha già la sua fattura');
   if (!x.cliente_id) throw errore(400, 'Il pagamento non è collegato a un cliente: sincronizza Nyxa');
-  const aliq = Number(req.body?.aliquota_perc ?? 22);
-  const d = documenti.crea({
-    tipo: 'fattura', cliente_id: x.cliente_id, causale: `NYXA — ${x.descrizione}`, modalita_pagamento: 'MP08',
-    note_interne: `Pagamento online ${x.riferimento || x.nyxa_id} del ${String(x.pagato_il).slice(0, 10)}`,
-    righe: [{ descrizione: `${x.descrizione} NYXA`, quantita: 1, prezzo: Math.round((x.importo / (1 + aliq / 100)) * 100) / 100, aliquota_perc: aliq }],
-  }, req.utente.id);
-  db.update('pagamenti_online', x.id, { documento_id: d.id });
+  const d = sdi.daPagamento(x, { aliquota: Number(req.body?.aliquota_perc ?? 22), utenteId: req.utente.id });
   res.status(201).json(d);
 });
 

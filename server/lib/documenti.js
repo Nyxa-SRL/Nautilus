@@ -134,7 +134,8 @@ function creaScadenze(id) {
   db.run('DELETE FROM scadenze WHERE documento_id = ? AND pagato_il IS NULL', id);
   if (d.tipo !== 'fattura' || !(d.da_pagare > 0)) return [];
   const cond = d.condizione_pagamento_id ? db.get('SELECT * FROM condizioni_pagamento WHERE id = ?', d.condizione_pagamento_id) : null;
-  const rate = calcolaRate(d.data, d.da_pagare, cond ? JSON.parse(cond.rate) : null);
+  // Senza condizioni scelte, una fattura di Nyxa scade quando dice Nyxa (30 giorni per il primo bonifico).
+  const rate = !cond && d.nyxa_scade_il > d.data ? [{ data: d.nyxa_scade_il, importo: d.da_pagare }] : calcolaRate(d.data, d.da_pagare, cond ? JSON.parse(cond.rate) : null);
   for (const r of rate) db.insert('scadenze', { direzione: 'entrata', documento_id: id, data: r.data, importo: r.importo, modalita: d.modalita_pagamento || cond?.modalita || 'MP05' });
   return rate;
 }
@@ -160,6 +161,8 @@ function elimina(id) {
   const d = db.get('SELECT stato FROM documenti WHERE id = ?', id);
   if (!d) throw errore(404, 'Documento non trovato');
   if (d.stato !== 'bozza') throw errore(409, 'Un documento emesso non si elimina: per una fattura fai una nota di credito');
+  // Eliminata a mano: non si rifà da sola al giro dopo (resta «Fai la fattura»).
+  db.run('UPDATE pagamenti_online SET fattura_richiesta = 0 WHERE documento_id = ?', id);
   db.run('DELETE FROM documenti WHERE id = ?', id);
 }
 

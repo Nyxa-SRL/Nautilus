@@ -34,7 +34,7 @@ const DEFAULT_SETTINGS = {
   stripe: { attivo: false, chiave: '', sync_automatico_minuti: 60, giorni_iniziali: 90 },
   nyxa: {
     attivo: false, url: '', token: '', // il token si salva cifrato (lib/segreti.js)
-    importa_aziende: true, importa_fatture: true, segna_pagate: false, ultimo_sync: null,
+    importa_aziende: true, importa_fatture: true, segna_pagate: true, manda_fatture: true, ultimo_sync: null,
     importa_privati: true, importa_pagamenti: true, importa_ticket: true, incassa_da_nyxa: true,
   },
   // Solleciti di pagamento: a mano sempre; in automatico (se acceso) per le fatture scadute, ai giorni indicati dopo la scadenza.

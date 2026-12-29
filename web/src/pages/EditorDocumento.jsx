@@ -297,6 +297,7 @@ function Emesso({ doc: d, onRicarica }) {
           )}
 
           {d.note_interne && <Card titolo="Note interne" icona="nota"><div className="small" style={{ whiteSpace: 'pre-wrap' }}>{d.note_interne}</div></Card>}
+          {d.email_errore && !d.email_inviata_il && <div className="small muted">Non mandata al cliente: {d.email_errore}</div>}
           {d.email_inviata_il && <div className="small muted">Inviata per email {dataOra(d.email_inviata_il)}</div>}
         </div>
       </div>

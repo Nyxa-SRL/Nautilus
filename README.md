@@ -188,17 +188,23 @@ Cosa arriva da Nyxa:
 
 - **Aziende e fatture**. Gli indirizzi di fatturazione di Nyxa sono testo libero: Nautilus li scompone in via, CAP, comune e provincia;
   quando non ci riesce, la fattura segnala di completare la scheda del cliente prima di emetterla.
-  Chi si iscrive da solo a Nyxa non inserisce P.IVA, indirizzo e codice destinatario: completati sulla scheda del cliente,
+  Le aziende iscritte prima di dicembre 2026 non hanno inserito P.IVA, indirizzo e codice destinatario: completati sulla scheda del cliente,
   Nautilus li **rimanda a Nyxa** (subito, e a ogni sincronizzazione quello che non è partito), così le fatture successive
   arrivano già complete. Si manda solo ciò che a Nyxa manca o è diverso; i partner con contratto firmato non si toccano.
   Serve Nyxa con la rotta `PUT /api/admin/companies/:id/billing-details`. Si spegne in *Impostazioni → Nyxa*.
-  Una fattura già pagata online su Nyxa risulta incassata appena emessa.
+  Una fattura già pagata online su Nyxa risulta incassata appena emessa; una con carta non ancora pagata aspetta in bozza
+  (chi abbandona l'iscrizione al pagamento non riceve una fattura).
+- **Bonifici** (aziende oltre 250 persone e offerte firmate oltre 500 postazioni), senza passaggi a mano: la fattura si emette, parte per lo SdI
+  e arriva al cliente per email con PDF, IBAN e scadenza (serve la posta in *Impostazioni → Email*); quando il bonifico è riconosciuto in banca,
+  Nautilus la segna pagata su Nyxa, che attiva il servizio. In causale vale sia il numero della fattura sia quello che il cliente vede su Nyxa.
+  Gli incassi, con carta o bonifico, si riportano anche su Sibill. Se annulli un abbinamento sbagliato, su Nyxa e Sibill la fattura resta pagata: va corretta anche lì.
 - **Abbonati privati**: solo chi paga o deve pagare (non gli account gratuiti). Diventano clienti privati con il loro abbonamento:
   piano, prezzo, rinnovo, ritardi e tentativi di addebito. La pagina *Abbonamenti* mostra ricavo ricorrente (MRR), sospesi, nuovi e disdetti.
 - **IVA delle fatture di Nyxa**: vale quella calcolata da Nyxa con Stripe per il paese del cliente; l'aliquota nelle impostazioni serve solo
   se manca. Le fatture a clienti esteri arrivano senza IVA (natura N2.1) e restano in bozza: si controllano e si emettono a mano.
 - **Pagamenti online** (Stripe): registro con esportazione CSV dei corrispettivi (IVA scorporata).
-  Per un privato che chiede la fattura, *Fai la fattura* la prepara dal pagamento.
+  Un privato che all'iscrizione risponde sì a «Ti serve la fattura?» la riceve da sola a ogni pagamento: emessa, mandata allo SdI e per email.
+  Lo scorporo dell'IVA può spostare il totale di un centesimo rispetto all'incasso. Per gli altri *Fai la fattura* la prepara dal pagamento.
   Come trattare gli incassi dei privati (corrispettivi o fattura) va verificato con il commercialista.
 - **Assistenza**: le richieste del modulo contatti, del portale e della Suite diventano ticket. Le risposte partono da Nyxa,
   con il suo mittente, e restano anche nel pannello di Nyxa. I ticket aperti a mano (telefono, email) rispondono dalla posta di Nautilus;

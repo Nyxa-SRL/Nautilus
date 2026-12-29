@@ -145,7 +145,7 @@ test('connettore Nyxa: aziende e fatture da un server Nyxa finto', async () => {
     { id: 'az2', name: 'Muster GmbH', country: 'DE', vatNumber: 'DE123456789', address: 'Hauptstrasse 1, Berlin' },
     { id: 'demo', name: 'Demo', isDemo: true },
   ]));
-  finto.get('/api/admin/companies/az1/invoices', (req, res) => res.json({ invoices: [{ id: 'i1', number: '2026/0007', description: 'Canone NYXA Business — novembre', amount: 240, issuedAt: '2026-11-30T10:00:00Z', paidAt: null }] }));
+  finto.get('/api/admin/companies/az1/invoices', (req, res) => res.json({ invoices: [{ id: 'i1', number: '2026/0007', description: 'Canone NYXA Business — novembre', amount: 240, issuedAt: '2026-11-30T10:00:00Z', dueAt: '2099-01-29T10:00:00Z', paymentMethod: 'transfer', paidAt: null }] }));
   // IVA calcolata da Nyxa con Stripe: azienda tedesca con partita IVA, inversione contabile.
   finto.get('/api/admin/companies/az2/invoices', (req, res) => res.json({ invoices: [{ id: 'i2', number: '2026/0008', description: 'Canone', amount: 708, tax: { country: 'DE', rate: 0, amount: 0, total: 708, reason: 'reverse_charge' }, issuedAt: '2026-12-22T10:00:00Z', paidAt: null }] }));
   finto.post('/api/admin/companies/az1/import/preview', async (req, res) => {
@@ -181,6 +181,14 @@ test('connettore Nyxa: aziende e fatture da un server Nyxa finto', async () => {
     db.run("UPDATE clienti SET cap = '20100', comune = 'Milano' WHERE id = ?", cli.id);
     const em = await chiama('POST', `/documenti/${bozza.id}/emetti`);
     assert.strictEqual(em.status, 200, JSON.stringify(em.data));
+    assert.strictEqual(em.data.scadenze[0].data, '2099-01-29', 'la scadenza è quella di Nyxa');
+    // Bonifico: la fattura arriva al cliente per email, una volta sola.
+    const email = require('../server/lib/email'), vera = email.invia, mandate = [];
+    email.invia = async (m) => { mandate.push(m); };
+    db.setSetting('sibill', { ...db.getSetting('sibill'), automatico_dal: '2020-01-01T00:00:00.000Z' });
+    try { await require('../server/lib/nyxa').mandaFatture(); await require('../server/lib/nyxa').mandaFatture(); } finally { email.invia = vera; }
+    assert.strictEqual(mandate.length, 1);
+    assert.ok(mandate[0].a === 'delta@test.it' && mandate[0].testo.includes(db.getSetting('azienda').iban) && /292,80/.test(mandate[0].testo) && mandate[0].allegati[0].content.length > 1000);
     for (const sc of em.data.scadenze) await chiama('PUT', `/scadenze/${sc.id}`, { pagato_il: '2026-12-05' });
     const s3 = (await chiama('POST', '/nyxa/sincronizza')).data;
     assert.strictEqual(s3.pagate, 1);

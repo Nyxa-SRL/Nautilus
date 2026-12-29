@@ -120,7 +120,7 @@ function Pagamenti() {
         <div className="grow" />
         <Btn icona="scarica" onClick={() => scarica(`/pagamenti-online.csv?dal=${f.dal}&al=${f.al}`)}>Registro incassi CSV</Btn>
       </div>
-      <Avviso>I pagamenti dei privati sono IVA inclusa. Il registro CSV riporta lo scorporo al 22% per il registro dei corrispettivi; la fattura si fa solo a chi la chiede (con «Fai la fattura»). Verificate l'impostazione con il commercialista.</Avviso>
+      <Avviso>I pagamenti dei privati sono IVA inclusa. Il registro CSV riporta lo scorporo al 22% per il registro dei corrispettivi; chi chiede la fattura all'iscrizione la riceve da sola a ogni pagamento, per gli altri c'è «Fai la fattura». Verificate l'impostazione con il commercialista.</Avviso>
       <div className="card mt">
         {caricamento && !dati ? <Caricamento /> : !righe.length ? <Vuoto icona="cassa" titolo="Nessun pagamento">Nessun pagamento online nel periodo.</Vuoto> : (
           <>

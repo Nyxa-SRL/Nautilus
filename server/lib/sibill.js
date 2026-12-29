@@ -125,6 +125,16 @@ const cercaEmessi = async (numero, anno, fetchImpl) => elenca(await su('/documen
 const ricevuti = async (dal, fetchImpl) => elenca(await su('/documents', fetchImpl), { 'filter[direction__eq]': 'RECEIVED', 'filter[creation_date__gte]': dal, sort: 'creation_date' }, fetchImpl);
 const eliminaDocumento = async (id, fetchImpl) => chiama(await su(`/documents/${encodeURIComponent(id)}`, fetchImpl), { method: 'DELETE' }, fetchImpl);
 
+/** Segna pagate le scadenze della fattura su Sibill. → false se Sibill non le ha ancora create. */
+async function segnaPagata(id, { data, metodo }, fetchImpl) {
+  const base = await su(`/documents/${encodeURIComponent(id)}/flows`, fetchImpl);
+  const rate = await elenca(base, {}, fetchImpl);
+  for (const f of rate.filter((x) => x.payment_status !== 'PAID')) {
+    await chiama(`${base}/${encodeURIComponent(f.id)}`, { method: 'PATCH', corpo: JSON.stringify({ payment_status: 'PAID', payment_date: data, payment_method: metodo }) }, fetchImpl);
+  }
+  return rate.length > 0;
+}
+
 /** Crea la fattura dall'XML FatturaPA e la manda allo SdI. → documento di Sibill */
 async function emettiFattura(xml, fetchImpl) {
   const r = await chiama(await su('/documents/invoice', fetchImpl), { method: 'POST', query: { issue: 'true' }, corpo: xml, tipo: 'application/xml' }, fetchImpl);
@@ -180,4 +190,4 @@ async function entrate(da, fetchImpl) {
   return out.sort((a, b) => a.data.localeCompare(b.data));
 }
 
-module.exports = { BASI, config, pubblica, salvaConfig, aggiorna, chiama, elenca, aziende, azienda, prova, documento, cercaEmessi, ricevuti, eliminaDocumento, emettiFattura, xmlFattura, conti, entrate };
+module.exports = { BASI, config, pubblica, salvaConfig, aggiorna, chiama, elenca, aziende, azienda, prova, documento, cercaEmessi, ricevuti, eliminaDocumento, segnaPagata, emettiFattura, xmlFattura, conti, entrate };

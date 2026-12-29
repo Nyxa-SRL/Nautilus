@@ -2,7 +2,8 @@
 //   1. emettiDaNyxa   le fatture arrivate da Nyxa complete e coerenti si emettono da sole;
 //   2. inviaPendenti  le fatture e note di credito emesse partono per lo SdI;
 //   3. aggiornaStati  si legge l'esito (consegnata, mancata consegna, scartata, rifiutata);
-//   4. scaricaPassive le fatture dei fornitori entrano in «Ricevute» con le loro scadenze.
+//   4. segnaPagate    gli incassi riconosciuti in Nautilus si riportano su Sibill;
+//   5. scaricaPassive le fatture dei fornitori entrano in «Ricevute» con le loro scadenze.
 // Ci si ferma solo quando manca un dato o qualcosa non torna: il motivo resta scritto sul documento.
 //
 // Una fattura non deve mai arrivare due volte allo SdI. Per questo:
@@ -72,7 +73,7 @@ async function invia(id, { aggiornaDati = false } = {}, fetchImpl) {
         if (s.status === 'DRAFT' && incerto && fresco) throw errore(409, 'Sibill sta ancora lavorando la fattura: tra qualche minuto Nautilus ricontrolla');
         // Scartata, rifiutata o rimasta in bozza: per riusare lo stesso numero Sibill vuole che si tolga la vecchia.
         await sibill.eliminaDocumento(s.id, fetchImpl);
-        db.update('documenti', id, { sibill_id: null, sdi_nome_file: null });
+        db.update('documenti', id, { sibill_id: null, sdi_nome_file: null, sibill_pagata: 0 });
       }
       if (incerto && !simili.length && fresco) {
         throw errore(409, 'L\'ultimo invio è rimasto senza risposta: tra qualche minuto Nautilus controlla su Sibill e, se serve, riprova');
@@ -135,6 +136,8 @@ function motivoFermo(d) {
   const pagamenti = db.all("SELECT * FROM pagamenti_online WHERE nyxa_fattura_id = ? AND soggetto = 'company' AND stato IN ('paid','refunded')", String(ref.invoiceId || ''));
   if (pagamenti.some((p) => p.stato === 'refunded')) return 'Il pagamento online di questa fattura è stato rimborsato: decidi se emetterla';
   const pagato = pagamenti.find((p) => p.stato === 'paid');
+  // Iscrizione online non pagata: il contratto non è partito, quindi niente fattura finché la carta non passa.
+  if (d.nyxa_metodo === 'card' && !d.nyxa_pagata_il && !pagato) return 'In attesa del pagamento con carta su Nyxa';
   if (pagato && Math.abs(pagato.importo - d.da_pagare) >= 0.01) {
     const senzaIva = Math.abs(pagato.importo - d.imponibile) < 0.01 && d.iva > 0;
     return `Online sono stati pagati ${euro(pagato.importo)}, ma la fattura è di ${euro(d.da_pagare)}${senzaIva ? ': Nyxa ha incassato l\'importo senza IVA' : ''}. Controlla prima di emetterla`;
@@ -142,31 +145,67 @@ function motivoFermo(d) {
   return '';
 }
 
+/** Bozza di fattura da un pagamento online: importo IVA inclusa scorporato, collegata al pagamento. */
+function daPagamento(x, { aliquota = 22, utenteId = null } = {}) {
+  const d = documenti.crea({
+    tipo: 'fattura', cliente_id: x.cliente_id, causale: `NYXA — ${x.descrizione}`, modalita_pagamento: 'MP08',
+    note_interne: `Pagamento online ${x.riferimento || x.nyxa_id} del ${String(x.pagato_il).slice(0, 10)}`,
+    righe: [{ descrizione: `${x.descrizione} NYXA`, quantita: 1, prezzo: Math.round((x.importo / (1 + aliquota / 100)) * 100) / 100, aliquota_perc: aliquota }],
+  }, utenteId);
+  db.update('pagamenti_online', x.id, { documento_id: d.id });
+  return d;
+}
+/** Perché la fattura chiesta da un privato non può partire da sola ('' = può partire). */
+function motivoPrivato(d, x) {
+  const mancanti = datiFatturazioneMancanti(db.get('SELECT * FROM clienti WHERE id = ?', d.cliente_id) || {});
+  if (mancanti.length) return `Al cliente mancano: ${mancanti.join(', ')}`;
+  if (x.stato !== 'paid') return 'Il pagamento online è stato rimborsato: decidi se emetterla';
+  // Lo scorporo può spostare il totale di un centesimo (4,51 € non esiste con l'IVA al 22%): oltre, c'è qualcosa che non torna.
+  if (Math.abs(d.da_pagare - x.importo) > 0.015) return `Online sono stati pagati ${euro(x.importo)}, ma la fattura è di ${euro(d.da_pagare)}`;
+  const az = db.getSetting('azienda', {});
+  return !az.partita_iva || !az.ragione_sociale ? 'Completa i dati della tua azienda in Impostazioni' : '';
+}
+/** Privati che hanno chiesto la fattura su Nyxa: una per ogni pagamento incassato dopo l'accensione. */
+function emettiPrivati() {
+  const c = sibill.config();
+  const esito = { emesse: 0, ferme: 0, errori: [] };
+  if (!c.attivo || c.emetti_nyxa === false || !c.automatico_dal) return esito;
+  const scelti = "fattura_richiesta = 1 AND soggetto = 'private' AND cliente_id IS NOT NULL";
+  for (const x of db.all(`SELECT * FROM pagamenti_online WHERE ${scelti} AND documento_id IS NULL AND stato = 'paid' AND importo > 0 AND pagato_il >= ? ORDER BY pagato_il, id`, c.automatico_dal)) db.tx(() => daPagamento(x));
+  for (const x of db.all(`SELECT * FROM pagamenti_online WHERE ${scelti} AND documento_id IN (SELECT id FROM documenti WHERE stato = 'bozza' AND automatico_fermo = 0) ORDER BY pagato_il, id`)) {
+    const d = db.get('SELECT * FROM documenti WHERE id = ?', x.documento_id);
+    emettiOFerma(d, motivoPrivato(d, x), esito);
+  }
+  return esito;
+}
+
 function emettiDaNyxa() {
   const c = sibill.config();
   const esito = { emesse: 0, ferme: 0, errori: [] };
   if (!c.attivo || c.emetti_nyxa === false || !c.automatico_dal) return esito;
   for (const d of db.all("SELECT * FROM documenti WHERE stato = 'bozza' AND tipo = 'fattura' AND nyxa_ref IS NOT NULL AND automatico_fermo = 0 AND nyxa_emessa_il >= ? ORDER BY nyxa_emessa_il, id", c.automatico_dal)) {
-    let motivo = motivoFermo(d);
-    if (!motivo) {
-      try {
-        db.tx(() => {
-          // La data fiscale è quella di oggi: i numeri devono restare in ordine di data.
-          db.update('documenti', d.id, { data: isoDate(new Date()) });
-          documenti.emetti(d.id);
-        });
-        require('./nyxa').dopoEmissione(d.id);
-        esito.emesse++;
-        continue;
-      } catch (e) { motivo = e.message; }
-    }
-    esito.ferme++;
-    if (motivo !== d.automatico_motivo) {
-      db.update('documenti', d.id, { automatico_motivo: motivo });
-      db.log('sdi', `Fattura di Nyxa ferma in bozza (#${d.id}): ${motivo}`, 'avviso');
-    }
+    emettiOFerma(d, motivoFermo(d), esito);
   }
   return esito;
+}
+function emettiOFerma(d, motivo, esito) {
+  if (!motivo) {
+    try {
+      db.tx(() => {
+        // La data fiscale è quella di oggi: i numeri devono restare in ordine di data.
+        db.update('documenti', d.id, { data: isoDate(new Date()) });
+        documenti.emetti(d.id);
+      });
+      require('./nyxa').dopoEmissione(d.id);
+      esito.emesse++;
+      return;
+    } catch (e) { motivo = e.message; }
+  }
+  esito.ferme++;
+  if (motivo !== d.automatico_motivo) {
+    db.update('documenti', d.id, { automatico_motivo: motivo });
+    db.log('sdi', `Fattura di Nyxa ferma in bozza (#${d.id}): ${motivo}`, 'avviso');
+  }
 }
 
 /** Ferma o fa ripartire il lavoro automatico su un documento. */
@@ -219,6 +258,26 @@ async function scaricaPassive(fetchImpl) {
   return esito;
 }
 
+// ── Incassi verso Sibill ──
+const METODI = { MP01: 'CASH', MP02: 'CHECK', MP05: 'TRANSFER', MP08: 'CARD', MP12: 'RIBA', MP19: 'SDD' };
+/** Fatture incassate per intero in Nautilus (bonifico, carta, a mano) → pagate anche su Sibill. */
+async function segnaPagate(fetchImpl) {
+  const esito = { pagate_sibill: 0, errori: [] };
+  for (const d of db.all(`SELECT d.id, d.numero, d.sezionale, d.sibill_id, d.modalita_pagamento, MAX(s.pagato_il) AS pagato_il FROM documenti d JOIN scadenze s ON s.documento_id = d.id
+      WHERE d.tipo = 'fattura' AND d.sibill_id IS NOT NULL AND d.sibill_pagata = 0 AND d.stato_sdi NOT IN ('da_inviare','scartato','rifiutato')
+      GROUP BY d.id HAVING SUM(s.pagato_il IS NULL) = 0 AND max(MAX(s.pagato_il), COALESCE(substr(d.sdi_inviato_il, 1, 10), '')) >= ? ORDER BY d.id LIMIT 100`, isoDate(new Date(Date.now() - 60 * 864e5)))) {
+    try {
+      if (!await sibill.segnaPagata(d.sibill_id, { data: String(d.pagato_il).slice(0, 10), metodo: METODI[d.modalita_pagamento] || 'OTHER' }, fetchImpl)) continue; // Sibill non ha ancora le scadenze: al prossimo giro
+      db.update('documenti', d.id, { sibill_pagata: 1 });
+      esito.pagate_sibill++;
+    } catch (e) {
+      esito.errori.push(`Incasso della n. ${d.numero}${d.sezionale ? '/' + d.sezionale : ''} su Sibill: ${e.message}`);
+      if (e.status === 502) break;
+    }
+  }
+  return esito;
+}
+
 // ── Il giro completo ──
 let giroInCorso = null;
 /** Tutto in fila; una parte che non riesce non ferma le altre. Due giri insieme diventano uno. */
@@ -235,8 +294,10 @@ async function eseguiGiro(fetchImpl) {
     catch (e) { out.errori.push(`${nome}: ${e.message}`); }
   };
   await parte('Fatture di Nyxa', () => emettiDaNyxa());
+  await parte('Fatture dei privati', () => { const r = emettiPrivati(); return { ...r, emesse: out.emesse + r.emesse, ferme: out.ferme + r.ferme }; });
   await parte('Invio', () => inviaPendenti(fetchImpl));
   await parte('Esiti', () => aggiornaStati(fetchImpl));
+  await parte('Incassi', () => segnaPagate(fetchImpl));
   if (c.scarica_passive !== false) await parte('Fatture dei fornitori', () => scaricaPassive(fetchImpl));
   const err = out.errori.join(' · ').slice(0, 1500);
   if (err && err !== c.ultimo_errore) db.log('sdi', err, 'avviso'); // lo stesso errore a ogni giro si scrive una volta sola
@@ -251,11 +312,11 @@ function daSistemare() {
     COALESCE(NULLIF(json_extract(d.cliente, '$.ragione_sociale'), ''), trim(COALESCE(json_extract(d.cliente,'$.cognome'),'') || ' ' || COALESCE(json_extract(d.cliente,'$.nome'),''))) AS cliente_nome FROM documenti d WHERE`;
   return {
     attivo: !!c.attivo, automatico: !!(c.attivo && c.invio_automatico !== false), automatico_dal: c.automatico_dal || null, ultimo_giro: c.ultimo_giro || null, ultimo_errore: c.ultimo_errore || '',
-    ferme: c.attivo ? db.all(`${base} d.stato = 'bozza' AND d.nyxa_ref IS NOT NULL AND (d.automatico_motivo <> '' OR d.automatico_fermo = 1) ORDER BY d.id DESC LIMIT 200`) : [],
+    ferme: c.attivo ? db.all(`${base} d.stato = 'bozza' AND (d.automatico_motivo <> '' OR d.automatico_fermo = 1) ORDER BY d.id DESC LIMIT 200`) : [],
     non_inviate: c.attivo ? db.all(`${base} d.stato = 'emesso' AND d.stato_sdi = 'da_inviare' AND d.sdi_errore <> '' ORDER BY d.id DESC LIMIT 200`) : [],
     scartate: db.all(`${base} d.stato_sdi IN ('scartato','rifiutato') ORDER BY d.id DESC LIMIT 200`),
     a_mano: c.attivo ? db.all(`${base} d.stato = 'emesso' AND d.stato_sdi = 'da_inviare' AND d.sdi_errore = '' ORDER BY d.id DESC LIMIT 200`).filter((d) => !automatica(d, c)) : [],
   };
 }
 
-module.exports = { invia, inviaPendenti, automatica, dopoEmissione, emettiDaNyxa, motivoFermo, ferma, aggiornaStati, scaricaPassive, giro, daSistemare, registraEsito };
+module.exports = { invia, inviaPendenti, automatica, dopoEmissione, emettiDaNyxa, emettiPrivati, daPagamento, motivoFermo, ferma, aggiornaStati, scaricaPassive, giro, daSistemare, registraEsito };

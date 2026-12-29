@@ -13,7 +13,7 @@ const clienti = require('../server/lib/clienti');
 const fatturapa = require('../server/lib/fatturapa');
 
 const TOKEN = 'sib_prova';
-const su = { docs: [], richieste: [], post: 0, dopoPost: null, n: 0, xml: {}, rispondi: null };
+const su = { flows: {}, docs: [], richieste: [], post: 0, dopoPost: null, n: 0, xml: {}, rispondi: null };
 const json = (status, body, headers) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 const campo = (xml, t) => (new RegExp(`<${t}>([^<]*)</${t}>`).exec(xml) || [])[1];
 
@@ -39,6 +39,11 @@ async function finto(url, opt = {}) {
   }
   let m;
   if ((m = /^\/companies\/az\/documents\/([^/]+)\/invoice$/.exec(p))) return json(200, { data: { xml_url: `https://file.esempio.it/${m[1]}` } });
+  if ((m = /^\/companies\/az\/documents\/([^/]+)\/flows(?:\/(.+))?$/.exec(p))) {
+    const f = (su.flows[m[1]] ||= [{ id: `f-${m[1]}`, payment_status: 'TO_PAY' }]);
+    if (metodo === 'PATCH') { Object.assign(f.find((x) => x.id === m[2]), JSON.parse(opt.body)); return json(200, { data: f[0] }); }
+    return json(200, { data: f, page: { cursor: null } });
+  }
   if ((m = /^\/companies\/az\/documents\/([^/]+)$/.exec(p))) {
     const i = su.docs.findIndex((d) => d.id === m[1]);
     if (i < 0) return json(404, { errors: [{ code: 'not_found' }] });
@@ -110,6 +115,37 @@ test('da Nyxa allo SdI: complete partono, le altre si fermano con il motivo', as
   documenti.emetti(senzaIva.id); require('../server/lib/nyxa').dopoEmissione(senzaIva.id);
   assert.deepStrictEqual(db.all('SELECT importo, pagato_il IS NOT NULL AS pagata FROM scadenze WHERE documento_id = ? ORDER BY importo', senzaIva.id).map((x) => [x.importo, x.pagata]), [[22, 0], [100, 1]]);
   await sdi.giro(finto);
+});
+
+test('carta non pagata: aspetta; pagata: parte da sola e su Sibill risulta incassata', async () => {
+  const d = daNyxa(cliente());
+  db.update('documenti', d.id, { nyxa_metodo: 'card', modalita_pagamento: 'MP08' });
+  await sdi.giro(finto);
+  assert.deepStrictEqual([documenti.carica(d.id).stato, documenti.carica(d.id).automatico_motivo], ['bozza', 'In attesa del pagamento con carta su Nyxa']);
+  db.insert('pagamenti_online', { nyxa_id: 'p3', soggetto: 'company', tipo: 'invoice', importo: 122, stato: 'paid', pagato_il: '2026-12-21', nyxa_fattura_id: d.invoiceId });
+  await sdi.giro(finto);
+  const x = documenti.carica(d.id);
+  assert.deepStrictEqual([x.stato, x.stato_sdi, x.sibill_pagata, x.scadenze.every((s) => s.pagato_il)], ['emesso', 'inviato', 1, true]);
+  assert.deepStrictEqual(su.flows[x.sibill_id].map((f) => [f.payment_status, f.payment_date, f.payment_method]), [['PAID', '2026-12-21', 'CARD']]);
+  const n = su.richieste.filter((r) => r.metodo === 'PATCH').length;
+  await sdi.giro(finto);
+  assert.strictEqual(su.richieste.filter((r) => r.metodo === 'PATCH').length, n, 'una volta sola');
+});
+
+test('privati: chi chiede la fattura la riceve a ogni pagamento, gli altri no', async () => {
+  const privato = (extra = {}) => { const id = db.insert('clienti', { codice: `P${++nCli}`, tipo: 'privato', nome: 'Mario', cognome: 'Rossi', codice_fiscale: 'RSSMRA85T10A562S', indirizzo: 'Via Po 3', cap: '10100', comune: 'Torino', provincia: 'TO', ...extra }); return id; };
+  const paga = (cliente_id, importo, extra = {}) => db.insert('pagamenti_online', { nyxa_id: `pp${++nInv}`, cliente_id, soggetto: 'private', tipo: 'subscription', descrizione: 'Abbonamento', importo, stato: 'paid', pagato_il: domani(), fattura_richiesta: 1, ...extra });
+  const doc = (p) => { const i = db.get('SELECT documento_id AS d FROM pagamenti_online WHERE id = ?', p).d; return i && documenti.carica(i); };
+  const si = paga(privato(), 4.5), centesimo = paga(privato(), 4.51), senzaIndirizzo = paga(privato({ indirizzo: '' }), 6.5), no = paga(privato(), 4.5, { fattura_richiesta: 0 }), prima = paga(privato(), 4.5, { pagato_il: '2026-01-01' });
+  await sdi.giro(finto);
+  for (const p of [si, centesimo]) { const d = doc(p); assert.deepStrictEqual([d.stato, d.stato_sdi, d.scadenze.every((s) => s.pagato_il)], ['emesso', 'inviato', true]); }
+  assert.strictEqual(doc(si).totale, 4.5);
+  assert.match(doc(senzaIndirizzo).automatico_motivo, /indirizzo/);
+  assert.ok(sdi.daSistemare().ferme.some((x) => x.id === doc(senzaIndirizzo).id));
+  assert.ok(!doc(no) && !doc(prima));
+  documenti.elimina(doc(senzaIndirizzo).id);
+  await sdi.giro(finto);
+  assert.ok(!doc(senzaIndirizzo), 'eliminata a mano: non si rifà');
 });
 
 test('risposta persa: la fattura arrivata non si rimanda', async () => {
