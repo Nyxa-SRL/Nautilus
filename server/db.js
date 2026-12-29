@@ -389,6 +389,11 @@ const MIGRATIONS = [
   `
   ALTER TABLE pagamenti_online ADD COLUMN rimborsato REAL NOT NULL DEFAULT 0;
   `,
+  // 9 — pagamenti che aspettano una mano: perché non si sono fatturati da soli, e quanto Stripe non ha ancora restituito.
+  `
+  ALTER TABLE pagamenti_online ADD COLUMN fattura_motivo TEXT NOT NULL DEFAULT '';
+  ALTER TABLE pagamenti_online ADD COLUMN rimborso_fermo REAL NOT NULL DEFAULT 0;
+  `,
 ];
 
 const PRINCIPALE = 1;

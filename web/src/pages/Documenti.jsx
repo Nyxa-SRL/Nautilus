@@ -35,7 +35,7 @@ export default function Documenti({ query = {} }) {
         <Btn v="primario" icona="piu" onClick={() => vai('/documenti/nuovo?tipo=fattura')}>Fattura</Btn>
       </Testata>
 
-      {sdi && <DaSistemare sdi={sdi} />}
+      {sdi && <DaSistemare sdi={sdi} onFatto={ricaricaSdi} />}
 
       <div className="row-wrap mb">
         <Tabs valore={tipo} onChange={setTipo} voci={[['', 'Tutti'], ['fattura', 'Fatture'], ['nota_credito', 'Note di credito'], ['preventivo', 'Preventivi'], ['proforma', 'Proforma']]} />
@@ -83,7 +83,8 @@ export default function Documenti({ query = {} }) {
 }
 
 /** Quello che il lavoro automatico non ha potuto fare, con il motivo. */
-function DaSistemare({ sdi }) {
+function DaSistemare({ sdi, onFatto }) {
+  const [esegui, occupato] = useAzione();
   const [tutte, setTutte] = useState(false);
   if (!sdi.attivo) return <div className="mb"><Avviso>Le fatture non partono per lo SdI: collega <a href="#/impostazioni/sibill">Sibill</a> per inviarle e ricevere quelle dei fornitori.</Avviso></div>;
   const voci = [
@@ -92,12 +93,23 @@ function DaSistemare({ sdi }) {
     ...sdi.ferme.map((d) => [d, d.automatico_fermo ? 'Fermata da te' : 'Ferma in bozza', 'ambra', d.automatico_fermo ? 'Non si emette da sola finché non la fai ripartire' : d.automatico_motivo]),
     ...sdi.a_mano.map((d) => [d, 'Da inviare a mano', 'grigio', d.automatico_fermo ? 'Fermata da te' : sdi.automatico ? 'Emessa prima di accendere l\'invio automatico: se non l\'hai già mandata con un altro programma, inviala dalla sua pagina' : 'L\'invio automatico è spento']),
   ];
-  if (!voci.length) return sdi.ultimo_errore ? <div className="mb"><Avviso tipo="ambra">Ultimo controllo dello SdI: {sdi.ultimo_errore}</Avviso></div> : null;
+  const aPosto = async (p) => { await esegui(() => post(`/pagamenti-online/${p.id}/fatturato`), 'Pagamento a posto'); onFatto(); };
+  const fattura = async (p) => { const d = await esegui(() => post(`/pagamenti-online/${p.id}/fattura`, {})); vai(`/documenti/${d.id}`); };
+  const posta = sdi.automatico && !sdi.posta && <div className="mb"><Avviso tipo="ambra">Le fatture partono, ma i clienti non ricevono il PDF e tu non ricevi avvisi: configura la posta in <a href="#/impostazioni/email">Impostazioni → Email</a>.</Avviso></div>;
+  if (!voci.length && !sdi.pagamenti.length) return posta || sdi.ultimo_errore ? <>{posta}{sdi.ultimo_errore && <div className="mb"><Avviso tipo="ambra">Ultimo controllo dello SdI: {sdi.ultimo_errore}</Avviso></div>}</> : null;
   const viste = tutte ? voci : voci.slice(0, 5);
-  return (
+  return (<>{posta}
     <div className="card mb">
-      <div className="card-head"><h3>Da sistemare ({voci.length})</h3></div>
-      <table className="tabella"><tbody>{viste.map(([d, t, c, motivo]) => (
+      <div className="card-head"><h3>Da sistemare ({voci.length + sdi.pagamenti.length})</h3></div>
+      <table className="tabella"><tbody>{sdi.pagamenti.map((p) => (
+        <tr key={`p${p.id}`}>
+          <td className="nowrap"><Badge c="ambra">Pagamento</Badge></td>
+          <td className="nowrap">{data(p.pagato_il)}</td>
+          <td className="ellipsis" style={{ maxWidth: 200 }}>{p.cliente_id ? <a href={`#/clienti/${p.cliente_id}`}>{p.cliente_nome}</a> : '—'}</td>
+          <td className="small">{p.motivo}{p.segnabile && <div className="row mt"><Btn sm disabled={occupato} onClick={() => aPosto(p)}>È già fatturato</Btn><Btn sm v="ghost" disabled={occupato} onClick={() => fattura(p)}>Fai la fattura</Btn></div>}</td>
+          <td className="num"><b>{euro(p.importo)}</b></td>
+        </tr>
+      ))}{viste.map(([d, t, c, motivo]) => (
         <tr key={d.id} className="cliccabile" onClick={() => vai(`/documenti/${d.id}`)}>
           <td className="nowrap"><Badge c={c}>{t}</Badge></td>
           <td className="nowrap"><b>{TIPI_DOC[d.tipo]}</b> {numeroDoc(d)}</td>
@@ -108,5 +120,5 @@ function DaSistemare({ sdi }) {
       ))}</tbody></table>
       {voci.length > 5 && <div style={{ padding: '8px 16px' }}><Btn sm v="ghost" onClick={() => setTutte(!tutte)}>{tutte ? 'Mostra meno' : `Mostra tutte (${voci.length})`}</Btn></div>}
     </div>
-  );
+  </>);
 }

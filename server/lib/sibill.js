@@ -36,8 +36,13 @@ function salvaConfig(input = {}) {
   const acceso = next.attivo && (!att.attivo || !att.automatico_dal);
   if (acceso) {
     next.automatico_dal = new Date().toISOString();
+    // I pagamenti dei privati degli ultimi 12 giorni sono ancora nei termini: si recuperano (lib/sdi.js, recuperaPagamenti).
+    next.recupera_dal = new Date(Date.now() - 12 * 864e5).toISOString();
     next.passive_dal = next.passive_dal || `${next.automatico_dal.slice(0, 7)}-01`;
-  } else if (input.automatico_dal && String(input.automatico_dal).slice(0, 10) !== String(att.automatico_dal || '').slice(0, 10)) next.automatico_dal = String(input.automatico_dal).slice(0, 10);
+  } else if (input.automatico_dal && String(input.automatico_dal).slice(0, 10) !== String(att.automatico_dal || '').slice(0, 10)) {
+    next.automatico_dal = String(input.automatico_dal).slice(0, 10);
+    next.recupera_dal = null; // data scelta a mano: vale quella
+  }
   db.setSetting('sibill', next);
   return pubblica();
 }
@@ -124,6 +129,8 @@ const cercaEmessi = async (numero, anno, fetchImpl) => elenca(await su('/documen
   'filter[number__eq]': numero, 'filter[direction__eq]': 'ISSUED', 'filter[creation_date__gte]': `${anno}-01-01`, 'filter[creation_date__lte]': `${anno}-12-31`,
 }, fetchImpl);
 const ricevuti = async (dal, fetchImpl) => elenca(await su('/documents', fetchImpl), { 'filter[direction__eq]': 'RECEIVED', 'filter[creation_date__gte]': dal, sort: 'creation_date' }, fetchImpl);
+/** Documenti emessi da una certa data. */
+const emessiDal = async (dal, fetchImpl) => elenca(await su('/documents', fetchImpl), { 'filter[direction__eq]': 'ISSUED', 'filter[creation_date__gte]': dal }, fetchImpl);
 const eliminaDocumento = async (id, fetchImpl) => chiama(await su(`/documents/${encodeURIComponent(id)}`, fetchImpl), { method: 'DELETE' }, fetchImpl);
 
 // ── Anagrafiche ──
@@ -214,4 +221,4 @@ async function uscite(da, fetchImpl) {
   return out;
 }
 
-module.exports = { BASI, config, pubblica, salvaConfig, aggiorna, chiama, elenca, aziende, azienda, prova, documento, cercaEmessi, ricevuti, eliminaDocumento, cercaAnagrafiche, creaAnagrafica, segnaPagata, emettiFattura, xmlFattura, conti, entrate, uscite };
+module.exports = { BASI, config, pubblica, salvaConfig, aggiorna, chiama, elenca, aziende, azienda, prova, documento, cercaEmessi, emessiDal, ricevuti, eliminaDocumento, cercaAnagrafiche, creaAnagrafica, segnaPagata, emettiFattura, xmlFattura, conti, entrate, uscite };

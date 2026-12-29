@@ -158,8 +158,14 @@ Le chiavi sono salvate cifrate e non escono più da Nautilus. Un servizio che no
 5. le fatture dei fornitori arrivano in *Ricezione*, con le loro scadenze.
 
 Quello che non può andare avanti da solo è in *Documenti → Da sistemare*, con il motivo: dati mancanti, importo pagato diverso dal totale,
-numero già usato, scarto dello SdI. Una fattura scartata si corregge e si rimanda con lo stesso numero, entro 5 giorni.
+numero già usato, scarto dello SdI. Per una fattura scartata basta correggere i dati del cliente: riparte da sola con lo stesso numero (entro 5 giorni).
 Una bozza di Nyxa che non deve partire si ferma dalla sua pagina, dopo che l'automatismo l'ha segnalata.
+
+All'accensione si recuperano anche i **pagamenti dei privati dei 12 giorni prima**, purché né in Nautilus né su Sibill ci sia già una fattura dello stesso importo:
+in quel caso il pagamento compare in *Da sistemare* e si sceglie tra *È già fatturato* e *Fai la fattura*.
+
+Se qualcosa si ferma arriva un **riepilogo per email** (al massimo uno al giorno, niente se è tutto a posto): scarti, bozze ferme, pagamenti da controllare,
+rimborsi non riusciti, copie non consegnate. Si imposta in *Impostazioni → Email*; senza posta configurata non arrivano né gli avvisi né i PDF ai clienti.
 
 Le fatture emesse **prima** di accendere il collegamento non partono da sole: potrebbero essere già state mandate con un altro programma.
 Se nell'anno in corso avete fatturato altrove, controllate la numerazione prima di accendere (*Impostazioni → Documenti e numerazione*).
@@ -219,7 +225,7 @@ Cosa arriva da Nyxa:
   Nautilus li **rimanda a Nyxa** (subito, e a ogni sincronizzazione quello che non è partito), così le fatture successive
   arrivano già complete. Si manda solo ciò che a Nyxa manca o è diverso; i partner con contratto firmato non si toccano.
   Serve Nyxa con la rotta `PUT /api/admin/companies/:id/billing-details`. Si spegne in *Impostazioni → Nyxa*.
-  Una fattura già pagata online su Nyxa risulta incassata appena emessa; una con carta non ancora pagata aspetta in bozza
+  Una fattura già pagata online su Nyxa risulta incassata appena emessa e arriva anche per email in PDF; una con carta non ancora pagata aspetta in bozza
   (chi abbandona l'iscrizione al pagamento non riceve una fattura).
 - **Bonifici** (aziende oltre 250 persone e offerte firmate oltre 500 postazioni), senza passaggi a mano: la fattura si emette, parte per lo SdI
   e arriva al cliente per email con PDF, IBAN e scadenza (serve la posta in *Impostazioni → Email*); quando il bonifico è riconosciuto in banca,
@@ -231,7 +237,7 @@ Cosa arriva da Nyxa:
   se manca. Le fatture a clienti esteri arrivano senza IVA (natura N2.1) e restano in bozza: si controllano e si emettono a mano.
 - **Pagamenti online** (Stripe): registro degli incassi con esportazione CSV (IVA scorporata).
   **Ogni privato riceve la fattura a ogni pagamento**: emessa, mandata allo SdI e per email. Se su Nyxa manca l'indirizzo resta in bozza e riparte da sola
-  quando il cliente lo aggiunge (Nyxa glielo chiede per email). Un rimborso per recesso genera la nota di credito della parte rimborsata.
+  quando il cliente lo aggiunge (Nyxa glielo chiede per email). Un rimborso (recesso, o fatto dal pannello di Stripe) genera la nota di credito della parte rimborsata, mandata anche per email.
   Lo scorporo dell'IVA può spostare il totale di un centesimo rispetto all'incasso. *Fai la fattura* la prepara a mano per i pagamenti di prima.
   Gli incassi già fatturati non vanno anche nel registro dei corrispettivi.
 - **Assistenza**: le richieste del modulo contatti, del portale e della Suite diventano ticket. Le risposte partono da Nyxa,

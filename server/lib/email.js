@@ -12,7 +12,8 @@ function config() {
 function salvaConfig(input) {
   const att = db.getSetting('email', {});
   const next = { ...att };
-  for (const k of ['host', 'porta', 'sicuro', 'utente', 'mittente', 'firma']) if (input[k] !== undefined) next[k] = input[k];
+  for (const k of ['host', 'porta', 'sicuro', 'utente', 'mittente', 'firma', 'avvisi', 'avvisi_a']) if (input[k] !== undefined) next[k] = input[k];
+  if (next.avvisi_a && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next.avvisi_a)) throw errore(400, 'Indirizzo per gli avvisi non valido');
   if (input.password) next.password = cifra(input.password);
   db.setSetting('email', next);
   return pubblica();

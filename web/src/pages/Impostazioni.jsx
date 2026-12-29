@@ -291,7 +291,7 @@ function Sibill() {
             <Spunta label="Crea su Sibill l'anagrafica di chi ha pagato online ed è rimasto senza fattura" checked={v.crea_anagrafiche !== false} onChange={(x) => set('crea_anagrafiche', x)} disabled={!admin} />
             <Spunta label="Scarica le fatture dei fornitori" checked={v.scarica_passive !== false} onChange={(x) => set('scarica_passive', x)} disabled={!admin} />
           </div>
-          {v.automatico_dal && <Campo label="Fatture emesse da sole dal" className="c4" hint="Quelle di prima si inviano a mano, una per una: potresti averle già mandate con un altro programma"><Input type="date" value={String(v.automatico_dal).slice(0, 10)} onChange={(e) => set('automatico_dal', e.target.value)} disabled={!admin} /></Campo>}
+          {v.automatico_dal && <Campo label="Fatture emesse da sole dal" className="c4" hint="Recupera anche i pagamenti dei privati dei 12 giorni prima, se non sono già fatturati. Il resto si invia a mano"><Input type="date" value={String(v.automatico_dal).slice(0, 10)} onChange={(e) => set('automatico_dal', e.target.value)} disabled={!admin} /></Campo>}
           <Campo label="Fatture dei fornitori dal" className="c4" hint="Vuoto = dal primo del mese in cui accendi"><Input type="date" value={v.passive_dal || ''} onChange={(e) => set('passive_dal', e.target.value)} disabled={!admin} /></Campo>
           <Campo label="Controllo" className="c4"><Scelta opzioni={[[0, 'Solo a mano'], [5, 'Ogni 5 minuti'], [15, 'Ogni 15 minuti'], [60, 'Ogni ora']]} value={v.sync_automatico_minuti ?? 15} onChange={(e) => set('sync_automatico_minuti', Number(e.target.value))} disabled={!admin} /></Campo>
         </div>
@@ -380,7 +380,7 @@ function Banca() {
   if (!v) return <Caricamento />;
   const set = (k, x) => setV({ ...v, [k]: x });
   const salva = async () => {
-    await esegui(() => put('/banca/revolut', { attivo: !!v.attivo, ambiente: v.ambiente || 'production', conto_id: v.conto_id || '', sync_automatico_minuti: v.sync_automatico_minuti || 0, abbina_automatico: v.abbina_automatico !== false, giorni_iniziali: v.giorni_iniziali || 60, chiave: chiave || undefined, chiave_privata: pem || undefined }), 'Collegamento salvato');
+    await esegui(() => put('/banca/revolut', { attivo: !!v.attivo, ambiente: v.ambiente || 'production', conto_id: v.conto_id || '', sync_automatico_minuti: v.sync_automatico_minuti ?? 15, abbina_automatico: v.abbina_automatico !== false, giorni_iniziali: v.giorni_iniziali || 60, chiave: chiave || undefined, chiave_privata: pem || undefined }), 'Collegamento salvato');
     setChiave(''); setPem(''); ricarica();
   };
   const verifica = async () => { setProva(null); try { setProva(await post('/banca/revolut/prova')); } catch (e) { setProva({ ok: false, errore: e.message }); } };
@@ -402,7 +402,7 @@ function Banca() {
           <div className="c12 col">
             <Spunta label="Su tutti i conti, abbina da solo i bonifici sicuri (un'unica fattura con importo giusto e numero in causale o ordinante uguale al cliente)" checked={v.abbina_automatico !== false} onChange={(x) => set('abbina_automatico', x)} disabled={!admin} />
           </div>
-          <Campo label="Lettura automatica" className="c4"><Scelta opzioni={[[0, 'Solo a mano'], [15, 'Ogni 15 minuti'], [60, 'Ogni ora'], [360, 'Ogni 6 ore']]} value={v.sync_automatico_minuti || 0} onChange={(e) => set('sync_automatico_minuti', Number(e.target.value))} disabled={!admin} /></Campo>
+          <Campo label="Lettura automatica" className="c4"><Scelta opzioni={[[0, 'Solo a mano'], [15, 'Ogni 15 minuti'], [60, 'Ogni ora'], [360, 'Ogni 6 ore']]} value={v.sync_automatico_minuti ?? 15} onChange={(e) => set('sync_automatico_minuti', Number(e.target.value))} disabled={!admin} /></Campo>
           <Campo label="Alla prima lettura, giorni indietro" className="c4"><Input type="number" min="1" max="365" value={v.giorni_iniziali || 60} onChange={(e) => set('giorni_iniziali', Number(e.target.value))} disabled={!admin} /></Campo>
           <div className="c4" style={{ alignSelf: 'end' }}><span className="small muted">Ultima lettura: {v.ultima_sincronizzazione ? dataOra(v.ultima_sincronizzazione) : 'mai'}</span></div>
         </div>
@@ -459,7 +459,7 @@ function Nyxa() {
           </div>
           <Campo label="Privati cancellati su Nyxa: riduci i dati dopo (giorni)" className="c4" hint="Restano nome, codice fiscale e indirizzo per i documenti fiscali; contatti, note e referenti si cancellano. 0 = mai."><Input type="number" min="0" max="3650" value={v.riduci_dati_dopo_giorni ?? 30} onChange={(e) => set('riduci_dati_dopo_giorni', Number(e.target.value))} disabled={!admin} /></Campo>
           <Campo label="Aliquota IVA delle fatture importate %" className="c4"><Input type="number" value={v.aliquota_perc ?? 22} onChange={(e) => set('aliquota_perc', Number(e.target.value))} disabled={!admin} /></Campo>
-          <Campo label="Sincronizzazione automatica" className="c4"><Scelta opzioni={[[0, 'Solo a mano'], [15, 'Ogni 15 minuti'], [60, 'Ogni ora'], [360, 'Ogni 6 ore']]} value={v.sync_automatico_minuti || 0} onChange={(e) => set('sync_automatico_minuti', Number(e.target.value))} disabled={!admin} /></Campo>
+          <Campo label="Sincronizzazione automatica" className="c4"><Scelta opzioni={[[0, 'Solo a mano'], [15, 'Ogni 15 minuti'], [60, 'Ogni ora'], [360, 'Ogni 6 ore']]} value={v.sync_automatico_minuti ?? 15} onChange={(e) => set('sync_automatico_minuti', Number(e.target.value))} disabled={!admin} /></Campo>
           <div className="c4" style={{ alignSelf: 'end' }}><span className="small muted">Ultima: {v.ultimo_sync ? dataOra(v.ultimo_sync) : 'mai'}</span></div>
         </div>
         <div className="mt small muted">
@@ -501,6 +501,9 @@ function Email() {
           <Campo label="Password" className="c6" hint={v.password_impostata ? 'Già salvata (cifrata)' : ''}><Input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder={v.password_impostata ? '•••••••• salvata' : ''} autoComplete="new-password" /></Campo>
           <Campo label="Mittente" className="c12" hint="Es. Rossi S.r.l. <amministrazione@rossi.it>"><Input value={v.mittente} onChange={set('mittente')} /></Campo>
           <Campo label="Firma" className="c12"><Area rows={3} value={v.firma} onChange={set('firma')} /></Campo>
+          <div className="sezione-form">Avvisi per te</div>
+          <div className="c12"><Spunta label="Mandami un riepilogo quando qualcosa si ferma (al massimo uno al giorno)" checked={v.avvisi !== false} onChange={(x) => setV({ ...v, avvisi: x })} /></div>
+          <Campo label="A chi" className="c6" hint="Vuoto = l'email dell'azienda"><Input type="email" value={v.avvisi_a || ''} onChange={set('avvisi_a')} disabled={v.avvisi === false} /></Campo>
         </div>
       </Card>
       <div className="row">

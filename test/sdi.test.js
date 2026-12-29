@@ -295,6 +295,84 @@ test('chi paga online senza fattura: anagrafica su Sibill, una volta sola', asyn
   assert.ok(id(no).s && !id(no).e);
 });
 
+test('pagamenti di prima dell\'accensione: si recuperano, ma mai se una fattura c\'è già', async () => {
+  const privato = () => db.insert('clienti', { codice: `R${++nCli}`, tipo: 'privato', nome: 'Vera', cognome: `Neri${nCli}`, email: 'vera@test.it', codice_fiscale: 'RSSMRA85T10A562S', indirizzo: 'Via Po 3', cap: '10100', comune: 'Torino', provincia: 'TO' });
+  const giorni = (n) => new Date(Date.now() - n * 864e5).toISOString();
+  const paga = (importo, n, cli = privato()) => db.insert('pagamenti_online', { nyxa_id: `rr${++nInv}`, cliente_id: cli, soggetto: 'private', tipo: 'subscription', descrizione: 'Abbonamento', importo, stato: 'paid', pagato_il: giorni(n), fattura_richiesta: 1 });
+  const leggi = (p) => db.get('SELECT * FROM pagamenti_online WHERE id = ?', p);
+  const conf = db.getSetting('sibill');
+  try {
+    sibill.salvaConfig({ attivo: false }); sibill.salvaConfig({ attivo: true });
+    const recente = paga(6.5, 6), vecchio = paga(6.5, 20), altrove = paga(7.77, 5);
+    su.docs.push({ id: 'fuori', number: '900', type: 'INVOICE', direction: 'ISSUED', status: 'DELIVERED', creation_date: giorni(4).slice(0, 10), gross_amount: { amount: '7.77' } });
+    const k = privato(), qui = paga(8.88, 5, k);
+    documenti.emetti(documenti.crea({ tipo: 'fattura', cliente_id: k, righe: [{ descrizione: 'A mano', prezzo: 7.28, aliquota_perc: 22 }] }).id);
+    await sdi.giro(finto); await sdi.giro(finto);
+    const d = documenti.carica(leggi(recente).documento_id);
+    assert.deepStrictEqual([d.stato, d.stato_sdi, d.imponibile, d.iva, d.totale], ['emesso', 'inviato', 5.33, 1.17, 6.5]);
+    assert.match(d.causale, /pagamento del \d\d\/\d\d\/\d{4}/);
+    assert.strictEqual(leggi(vecchio).documento_id, null, 'oltre i 12 giorni decide una persona');
+    assert.ok(!leggi(altrove).documento_id && /Su Sibill.*n\. 900/.test(leggi(altrove).fattura_motivo));
+    assert.ok(!leggi(qui).documento_id && /In Nautilus/.test(leggi(qui).fattura_motivo));
+    assert.deepStrictEqual(sdi.daSistemare().pagamenti.map((p) => p.id).sort(), [altrove, qui].sort());
+    sibill.salvaConfig({ automatico_dal: '2099-01-01' });
+    assert.strictEqual(db.getSetting('sibill').recupera_dal, null, 'una data scelta a mano vale così com\'è');
+    db.run("UPDATE pagamenti_online SET fattura_richiesta = 0, fattura_motivo = '' WHERE id IN (?, ?)", [altrove, qui]);
+  } finally { db.setSetting('sibill', conf); su.docs = su.docs.filter((x) => x.id !== 'fuori'); }
+});
+
+test('scartata: corretti i dati del cliente riparte da sola, una volta per correzione', async () => {
+  const cli = cliente();
+  const d = documenti.emetti(documenti.crea({ tipo: 'fattura', cliente_id: cli.id, righe: [{ descrizione: 'D', prezzo: 33 }] }).id);
+  await sdi.giro(finto);
+  const scarta = () => { su.docs.find((x) => x.id === documenti.carica(d.id).sibill_id).status = 'DISCARDED'; };
+  scarta(); await sdi.giro(finto);
+  let post = su.post;
+  clienti.modifica(cli.id, { ...cli, email: 'nuova@test.it' });
+  await sdi.giro(finto);
+  assert.strictEqual(su.post, post, 'l\'email non è un dato della fattura');
+  clienti.modifica(cli.id, { ...cli, codice_destinatario: 'YYYYYY8' });
+  await sdi.giro(finto);
+  assert.deepStrictEqual([su.post, documenti.carica(d.id).stato_sdi], [post + 1, 'inviato']);
+  scarta(); post = su.post;
+  await sdi.giro(finto); await sdi.giro(finto);
+  assert.strictEqual(su.post, post, 'scartata di nuovo con gli stessi dati: si ferma');
+  // Il riepilogo per email: una volta al giorno, non si ripete uguale prima di una settimana.
+  const avvisi = require('../server/lib/avvisi'), email = require('../server/lib/email'), vera = email.invia, mandate = [];
+  email.invia = async (m) => { mandate.push(m); };
+  const g = (n) => new Date(Date.UTC(2099, 0, 1 + n, 12));
+  try {
+    assert.strictEqual(await avvisi.giro(g(0)), false, 'senza posta non parte');
+    db.setSetting('email', { host: 'smtp.test', avvisi_a: 'capo@test.it' });
+    assert.deepStrictEqual([await avvisi.giro(g(0)), await avvisi.giro(g(0)), await avvisi.giro(g(1)), await avvisi.giro(g(8))], [true, false, false, true]);
+    assert.ok(mandate[0].a === 'capo@test.it' && mandate[0].testo.includes(`Fattura n. ${d.numero_completo}`) && /entro 5 giorni/.test(mandate[0].testo));
+    db.insert('pagamenti_online', { nyxa_id: 'fermo', soggetto: 'private', importo: 5, stato: 'paid', pagato_il: '2026-01-01', rimborsato: 5, rimborso_fermo: 5 });
+    assert.strictEqual(await avvisi.giro(g(9)), true, 'una cosa nuova si segnala subito');
+    assert.match(mandate[2].testo, /Stripe non ha ancora restituito 5,00 €/);
+    db.run("DELETE FROM pagamenti_online WHERE nyxa_id = 'fermo'");
+  } finally { email.invia = vera; db.setSetting('email', {}); }
+});
+
+test('copia per email: anche a chi paga con carta, e la nota di credito', async () => {
+  const email = require('../server/lib/email'), nyxa = require('../server/lib/nyxa'), vera = email.invia, mandate = [];
+  const conf = db.getSetting('nyxa');
+  const d = daNyxa(cliente({ email: 'carta@test.it' }));
+  db.update('documenti', d.id, { nyxa_metodo: 'card' });
+  db.insert('pagamenti_online', { nyxa_id: 'pc', soggetto: 'company', tipo: 'invoice', importo: 122, stato: 'paid', pagato_il: '2026-12-21', nyxa_fattura_id: d.invoiceId });
+  await sdi.giro(finto);
+  email.invia = async (m) => { if (m.a === 'carta@test.it') mandate.push(m); };
+  try {
+    nyxa.salvaConfig({ attivo: true });
+    assert.strictEqual(db.getSetting('nyxa').sync_automatico_minuti, 15, 'acceso = si aggiorna da solo');
+    await nyxa.mandaFatture(); await nyxa.mandaFatture();
+    assert.strictEqual(mandate.length, 1);
+    assert.match(mandate[0].testo, /122,00.*già pagato/);
+    documenti.emetti(documenti.crea({ tipo: 'nota_credito', cliente_id: d.cliente_id, documento_origine_id: d.id, righe: [{ descrizione: 'Storno', prezzo: 100, aliquota_perc: 22 }] }).id);
+    await nyxa.mandaFatture();
+    assert.ok(mandate.length === 2 && /^Nota di credito n\./.test(mandate[1].oggetto) && !/IBAN/.test(mandate[1].testo));
+  } finally { email.invia = vera; db.setSetting('nyxa', conf); await sdi.giro(finto); }
+});
+
 test('troppe richieste: si aspetta e si riprova; token sbagliato: errore chiaro', async () => {
   let volte = 0;
   su.rispondi = (m, p) => (p === '/companies' && volte++ === 0 ? json(429, {}, { 'retry-after': '0' }) : null);

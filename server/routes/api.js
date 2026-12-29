@@ -526,6 +526,15 @@ r.post('/pagamenti-online/:id/fattura', ufficio, (req, res) => {
   res.status(201).json(d);
 });
 
+// Pagamento segnalato perché una fattura c'è già: è la sua, non se ne fa un'altra.
+r.post('/pagamenti-online/:id/fatturato', ufficio, (req, res) => {
+  const x = db.get('SELECT * FROM pagamenti_online WHERE id = ?', id(req));
+  if (!x) throw errore(404, 'Pagamento non trovato');
+  if (x.documento_id) throw errore(409, 'Questo pagamento ha già la sua fattura');
+  db.update('pagamenti_online', x.id, { fattura_richiesta: 0, fattura_motivo: '' });
+  res.json({ ok: true });
+});
+
 // ── Cassa e solleciti ──────────────────────────────────────────────────────────────
 r.get('/cassa', ufficio, (req, res) => res.json(cassa.riepilogo(req.query)));
 r.put('/cassa/saldo', ufficio, (req, res) => res.json(cassa.salvaSaldo(req.body?.importo, req.body?.il)));

@@ -37,6 +37,7 @@ function salvaConfig(input = {}) {
     next.chiave_privata = cifra(pem);
   }
   if (input.togli_firma) delete next.chiave_privata;
+  if (next.attivo && next.sync_automatico_minuti === undefined) next.sync_automatico_minuti = 15;
   db.setSetting('revolut', next);
   return pubblica();
 }

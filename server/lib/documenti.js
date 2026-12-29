@@ -185,6 +185,14 @@ function aggiornaCliente(id) {
   return carica(id);
 }
 
+/** I dati fiscali del cliente sono cambiati da quando la fattura è stata emessa (e ora sono completi)? */
+function clienteCorretto(id) {
+  const d = carica(id);
+  if (!d?.cliente_id) return false;
+  const ora = copiaCliente(d.cliente_id);
+  return !datiFatturazioneMancanti(ora).length && CAMPI_CLIENTE.some((k) => !['id', 'email', 'telefono', 'cellulare'].includes(k) && String(ora[k] ?? '') !== String(d.cliente[k] ?? ''));
+}
+
 // ── Fattura elettronica ─────────────────────────────────────────────────────────
 function xmlFatturaPA(id) {
   const d = carica(id);
@@ -216,4 +224,4 @@ function impostaStatoSdi(id, stato, identificativo) {
   return carica(id);
 }
 
-module.exports = { carica, crea, modifica, emetti, converti, elimina, creaScadenze, xmlFatturaPA, aggiornaCliente, impostaStatoSdi, etichetta, TIPI, STATI_SDI, r2 };
+module.exports = { carica, crea, modifica, emetti, converti, elimina, creaScadenze, xmlFatturaPA, aggiornaCliente, clienteCorretto, impostaStatoSdi, etichetta, TIPI, STATI_SDI, r2 };

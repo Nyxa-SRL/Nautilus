@@ -3,6 +3,7 @@
 //   2. inviaPendenti  le fatture e note di credito emesse partono per lo SdI;
 //   3. aggiornaStati  si legge l'esito (consegnata, mancata consegna, scartata, rifiutata);
 //   4. segnaPagate    gli incassi riconosciuti in Nautilus si riportano su Sibill;
+//      Una scartata riparte da sola quando i dati del cliente vengono corretti;
 //   5. scaricaPassive le fatture dei fornitori entrano in «Ricevute» con le loro scadenze.
 // Ci si ferma solo quando manca un dato o qualcosa non torna: il motivo resta scritto sul documento.
 //
@@ -11,7 +12,8 @@
 //   - l'inizio dell'invio si scrive nel DB prima della chiamata: se la risposta non arriva (rete, computer spento)
 //     il giro dopo controlla su Sibill e, se la fattura c'è, la riconosce invece di rimandarla;
 //   - da sole partono solo le fatture emesse dopo l'accensione (`automatico_dal`): quelle di prima possono essere già
-//     state mandate con un altro programma, quindi si inviano a mano, una per una.
+//     state mandate con un altro programma, quindi si inviano a mano, una per una. I pagamenti dei privati dei 12 giorni
+//     prima si recuperano, ma solo se né in Nautilus né su Sibill c'è già una fattura che può essere la loro.
 const db = require('../db');
 const sibill = require('./sibill');
 const documenti = require('./documenti');
@@ -114,6 +116,19 @@ async function inviaPendenti(fetchImpl) {
   return esito;
 }
 
+/** Scartate dallo SdI: se i dati fiscali del cliente sono cambiati si rimandano, una volta per ogni correzione. */
+async function reinviaCorrette(fetchImpl) {
+  const c = sibill.config();
+  const esito = { corrette: 0, errori: [] };
+  if (c.invio_automatico === false || !c.automatico_dal) return esito;
+  for (const d of db.all("SELECT id, numero FROM documenti WHERE stato = 'emesso' AND stato_sdi = 'scartato' AND automatico_fermo = 0 AND emesso_il >= ? ORDER BY id LIMIT 50", c.automatico_dal)) {
+    if (!documenti.clienteCorretto(d.id)) continue;
+    try { await invia(d.id, { aggiornaDati: true }, fetchImpl); esito.corrette++; }
+    catch (e) { esito.errori.push(`N. ${d.numero}: ${e.message}`); if (e.status === 502) break; }
+  }
+  return esito;
+}
+
 /** Appena emesso a mano: parte subito, se l'invio automatico è acceso. Un errore resta scritto sul documento. */
 async function dopoEmissione(id, fetchImpl) {
   if (!automatica(db.get('SELECT * FROM documenti WHERE id = ?', id))) return false;
@@ -148,11 +163,11 @@ function motivoFermo(d) {
 /** Bozza di fattura da un pagamento online: importo IVA inclusa scorporato, collegata al pagamento. */
 function daPagamento(x, { aliquota = 22, utenteId = null } = {}) {
   const d = documenti.crea({
-    tipo: 'fattura', cliente_id: x.cliente_id, causale: `NYXA — ${x.descrizione}`, modalita_pagamento: 'MP08',
+    tipo: 'fattura', cliente_id: x.cliente_id, causale: `NYXA — ${x.descrizione}, pagamento del ${String(x.pagato_il).slice(0, 10).split('-').reverse().join('/')}`, modalita_pagamento: 'MP08',
     note_interne: `Pagamento online ${x.riferimento || x.nyxa_id} del ${String(x.pagato_il).slice(0, 10)}`,
     righe: [{ descrizione: `${x.descrizione} NYXA`, quantita: 1, prezzo: Math.round((x.importo / (1 + aliquota / 100)) * 100) / 100, aliquota_perc: aliquota }],
   }, utenteId);
-  db.update('pagamenti_online', x.id, { documento_id: d.id });
+  db.update('pagamenti_online', x.id, { documento_id: d.id, fattura_motivo: '' });
   return d;
 }
 /** Perché la fattura di un privato non può partire da sola ('' = può partire). */
@@ -181,6 +196,34 @@ function notaDaRimborso(x, esito) {
   }
   if (bozza) emettiOFerma(bozza, '', esito);
 }
+/**
+ * Pagamenti dei privati incassati poco prima dell'accensione: qualcuno può averli già fatturati altrove. Si fa la bozza solo se
+ * né in Nautilus né su Sibill c'è una fattura dello stesso importo da quel giorno in poi; altrimenti il pagamento si segnala.
+ */
+async function recuperaPagamenti(fetchImpl) {
+  const c = sibill.config();
+  const esito = { recuperate: 0, errori: [] };
+  if (!c.attivo || c.emetti_nyxa === false || !c.automatico_dal || !c.recupera_dal) return esito;
+  const elenco = db.all(`SELECT * FROM pagamenti_online WHERE fattura_richiesta = 1 AND soggetto = 'private' AND cliente_id IS NOT NULL AND documento_id IS NULL AND fattura_motivo = ''
+    AND stato = 'paid' AND importo > 0 AND rimborsato < importo AND pagato_il >= ? AND pagato_il < ? ORDER BY pagato_il, id`, [c.recupera_dal, c.automatico_dal]);
+  if (!elenco.length) return esito;
+  const giorno = (x) => String(x.pagato_il).slice(0, 10);
+  const nostri = new Set(db.all('SELECT sibill_id FROM documenti WHERE sibill_id IS NOT NULL').map((d) => d.sibill_id));
+  const fuori = (await sibill.emessiDal(giorno(elenco[0]), fetchImpl)).filter((s) => s.type === 'INVOICE' && !nostri.has(s.id));
+  for (const x of elenco) {
+    const qui = db.get(`SELECT d.id, d.numero FROM documenti d WHERE d.tipo = 'fattura' AND d.cliente_id = ? AND ABS(d.totale - ?) < 0.015 AND d.data >= ?
+      AND NOT EXISTS (SELECT 1 FROM pagamenti_online p WHERE p.documento_id = d.id)`, [x.cliente_id, x.importo, giorno(x)]);
+    const la = fuori.find((s) => Math.abs(Number(s.gross_amount?.amount) - x.importo) < 0.015 && String(s.creation_date).slice(0, 10) >= giorno(x));
+    if (qui || la) {
+      db.update('pagamenti_online', x.id, { fattura_motivo: `${qui ? 'In Nautilus' : 'Su Sibill'} c'è già una fattura da ${euro(x.importo)}${(qui || la).numero || la?.number ? ` (n. ${qui ? qui.numero : la.number})` : ''}: se è la sua segnala che è a posto, altrimenti fai la fattura` });
+      continue;
+    }
+    // Mentre si leggeva Sibill qualcuno può averla fatta a mano.
+    db.tx(() => { if (!db.get('SELECT documento_id FROM pagamenti_online WHERE id = ?', x.id).documento_id) { daPagamento(x); esito.recuperate++; } });
+  }
+  return esito;
+}
+
 /** Privati: una fattura per ogni pagamento incassato dopo l'accensione, una nota di credito per ogni rimborso. */
 function emettiPrivati() {
   const c = sibill.config();
@@ -350,7 +393,9 @@ async function eseguiGiro(fetchImpl) {
     catch (e) { out.errori.push(`${nome}: ${e.message}`); }
   };
   await parte('Fatture di Nyxa', () => emettiDaNyxa());
+  await parte('Pagamenti di prima', () => recuperaPagamenti(fetchImpl));
   await parte('Fatture dei privati', () => { const r = emettiPrivati(); return { ...r, emesse: out.emesse + r.emesse, ferme: out.ferme + r.ferme }; });
+  await parte('Scartate corrette', () => reinviaCorrette(fetchImpl));
   await parte('Invio', () => inviaPendenti(fetchImpl));
   await parte('Esiti', () => aggiornaStati(fetchImpl));
   await parte('Incassi', () => segnaPagate(fetchImpl));
@@ -367,7 +412,17 @@ function daSistemare() {
   const c = sibill.config();
   const base = `SELECT d.id, d.tipo, d.numero, d.sezionale, d.data, d.totale, d.stato, d.stato_sdi, d.automatico_motivo, d.automatico_fermo, d.sdi_errore, d.sdi_messaggio, d.emesso_il,
     COALESCE(NULLIF(json_extract(d.cliente, '$.ragione_sociale'), ''), trim(COALESCE(json_extract(d.cliente,'$.cognome'),'') || ' ' || COALESCE(json_extract(d.cliente,'$.nome'),''))) AS cliente_nome FROM documenti d WHERE`;
+  const pagamenti = db.all(`SELECT p.id, p.cliente_id, p.importo, p.pagato_il, p.rimborsato, p.rimborso_fermo, p.fattura_motivo, p.soggetto, p.documento_id,
+      COALESCE(NULLIF(k.ragione_sociale, ''), trim(COALESCE(k.nome,'') || ' ' || COALESCE(k.cognome,''))) AS cliente_nome
+    FROM pagamenti_online p LEFT JOIN clienti k ON k.id = p.cliente_id
+    WHERE (p.fattura_motivo <> '' AND p.documento_id IS NULL AND p.fattura_richiesta = 1) OR p.rimborso_fermo > 0
+      OR (p.soggetto = 'company' AND p.rimborsato > 0 AND EXISTS (SELECT 1 FROM documenti d WHERE d.id = p.documento_id AND d.stato <> 'bozza')
+        AND p.rimborsato > 0.015 + (SELECT COALESCE(SUM(n.totale), 0) FROM documenti n WHERE n.tipo = 'nota_credito' AND n.documento_origine_id = p.documento_id))
+    ORDER BY p.id DESC LIMIT 200`).map((p) => ({ ...p, segnabile: !!p.fattura_motivo && !p.documento_id,
+    motivo: p.rimborso_fermo > 0 ? `Stripe non ha ancora restituito ${euro(p.rimborso_fermo)}: Nyxa riprova da sola ogni ora; se resta fermo rimborsa dal pannello di Stripe`
+      : p.fattura_motivo || `Rimborsati ${euro(p.rimborsato)} a un'azienda: controlla e fai la nota di credito` }));
   return {
+    pagamenti, posta: !!db.getSetting('email', {}).host,
     attivo: !!c.attivo, automatico: !!(c.attivo && c.invio_automatico !== false), automatico_dal: c.automatico_dal || null, ultimo_giro: c.ultimo_giro || null, ultimo_errore: c.ultimo_errore || '',
     ferme: c.attivo ? db.all(`${base} d.stato = 'bozza' AND (d.automatico_motivo <> '' OR d.automatico_fermo = 1) ORDER BY d.id DESC LIMIT 200`) : [],
     non_inviate: c.attivo ? db.all(`${base} d.stato = 'emesso' AND d.stato_sdi = 'da_inviare' AND d.sdi_errore <> '' ORDER BY d.id DESC LIMIT 200`) : [],
@@ -376,4 +431,4 @@ function daSistemare() {
   };
 }
 
-module.exports = { invia, inviaPendenti, automatica, dopoEmissione, emettiDaNyxa, emettiPrivati, anagrafiche, daPagamento, motivoFermo, ferma, aggiornaStati, scaricaPassive, giro, daSistemare, registraEsito };
+module.exports = { invia, inviaPendenti, reinviaCorrette, recuperaPagamenti, automatica, dopoEmissione, emettiDaNyxa, emettiPrivati, anagrafiche, daPagamento, motivoFermo, ferma, aggiornaStati, scaricaPassive, giro, daSistemare, registraEsito };

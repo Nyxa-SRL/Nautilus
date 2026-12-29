@@ -74,7 +74,10 @@ function avviaControlli() {
         ultimo[nome] = Date.now();
         const esito = await fai();
         if (nome === 'banca') for (const e of esito?.errori || []) db.log('banca', e, 'avviso');
-      } catch (e) { db.log(nome, e.message, 'avviso'); }
+      } catch (e) {
+        db.log(nome, e.message, 'avviso');
+        if (nome === 'nyxa') db.setSetting('nyxa', { ...db.getSetting('nyxa', {}), ultimo_errore: e.message }); // entra nel riepilogo per email
+      }
     }
     // Solleciti automatici: una volta al giorno, dalle 9 (se accesi in Impostazioni → Solleciti).
     try {
@@ -82,6 +85,9 @@ function avviaControlli() {
       const adesso = new Date();
       if (so.automatici && adesso.getHours() >= 9 && String(so.ultimo_giro || '').slice(0, 10) !== adesso.toISOString().slice(0, 10)) await require('./lib/solleciti').giroAutomatico();
     } catch (e) { db.log('solleciti', e.message, 'avviso'); }
+    // Quello che si è fermato, per email: una volta al giorno dalle 8 (lib/avvisi.js). Se la posta non risponde si riprova dopo un'ora.
+    try { if (new Date().getHours() >= 8 && Date.now() - (ultimo.avvisi || 0) > 3600e3) { ultimo.avvisi = Date.now(); await require('./lib/avvisi').giro(); } }
+    catch (e) { db.log('email', `Riepilogo non inviato: ${e.message}`, 'avviso'); }
   };
   return setInterval(() => { for (const a of require('./lib/aziende').elenco()) db.inAzienda(a.id, giro); }, 60e3).unref();
 }

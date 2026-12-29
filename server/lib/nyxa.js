@@ -31,6 +31,7 @@ function salvaConfig(input) {
     if (!/^nyxa_lla_/.test(input.token)) throw errore(400, 'Il token di Nyxa inizia con «nyxa_lla_»: crealo in NYXA Admin → Profilo → Token di accesso');
     next.token = cifra(input.token.trim());
   }
+  if (next.attivo && next.sync_automatico_minuti === undefined) next.sync_automatico_minuti = 15;
   db.setSetting('nyxa', next);
   return pubblica();
 }
@@ -313,6 +314,7 @@ async function sincronizzaPagamenti(c, esito, fetchImpl) {
       // Privati: una fattura per ogni pagamento. Si segna finché non è incassato, poi non si tocca più (una bozza eliminata a mano non torna).
       if (sog.type === 'private' && es?.stato !== 'paid') dati.fattura_richiesta = 1;
       dati.rimborsato = Number(p.refundedAmount) || 0;
+      dati.rimborso_fermo = Number(p.refundPending) || 0;
       if (es) db.update('pagamenti_online', es.id, dati); else { db.insert('pagamenti_online', { ...dati, nyxa_id: String(p.id) }); esito.pagamenti.nuovi++; }
       // Fattura di un'azienda pagata online: incassata anche in Nautilus.
       if (c.incassa_da_nyxa !== false && p.status === 'paid' && p.invoiceId && sog.type === 'company') {
@@ -405,7 +407,7 @@ async function segnaPagate(fetchImpl) {
   return esito;
 }
 
-/** Copia in PDF al cliente, una volta sola: fatture di Nyxa da pagare con bonifico (IBAN, importo, scadenza) e fatture dei privati. */
+/** Copia in PDF al cliente, una volta sola: ogni fattura di Nyxa (se è da pagare con IBAN, importo e scadenza) e le note di credito di quelle già mandate. */
 async function mandaFatture() {
   const c = config();
   const esito = { mandate: 0, errori: [] };
@@ -413,15 +415,15 @@ async function mandaFatture() {
   if (!c.attivo || c.manda_fatture === false || !dal) return esito;
   const documenti = require('./documenti');
   const segna = (id, testo) => db.update('documenti', id, { email_errore: testo });
-  for (const { id } of db.all(`SELECT d.id FROM documenti d WHERE d.tipo = 'fattura' AND d.stato = 'emesso' AND d.email_inviata_il IS NULL AND d.automatico_fermo = 0 AND d.stato_sdi NOT IN ('scartato','rifiutato') AND d.emesso_il >= ?
-      AND ((d.nyxa_ref IS NOT NULL AND d.nyxa_metodo = 'transfer' AND EXISTS (SELECT 1 FROM scadenze s WHERE s.documento_id = d.id AND s.pagato_il IS NULL))
-        OR EXISTS (SELECT 1 FROM pagamenti_online p WHERE p.documento_id = d.id AND p.fattura_richiesta = 1)) ORDER BY d.id`, dal)) {
+  for (const { id } of db.all(`SELECT d.id FROM documenti d WHERE d.stato = 'emesso' AND d.email_inviata_il IS NULL AND d.automatico_fermo = 0 AND d.stato_sdi NOT IN ('scartato','rifiutato') AND d.emesso_il >= ?
+      AND ((d.tipo = 'fattura' AND (d.nyxa_ref IS NOT NULL OR EXISTS (SELECT 1 FROM pagamenti_online p WHERE p.documento_id = d.id AND p.fattura_richiesta = 1)))
+        OR (d.tipo = 'nota_credito' AND EXISTS (SELECT 1 FROM documenti o WHERE o.id = d.documento_origine_id AND o.email_inviata_il IS NOT NULL))) ORDER BY d.id`, dal)) {
     const d = documenti.carica(id);
     const prima = d.email_errore;
     try { await inviaCopia(d); segna(id, ''); esito.mandate++; }
     catch (e) {
       segna(id, String(e.message).slice(0, 500));
-      if (e.message !== prima) esito.errori.push(`Fattura n. ${d.numero_completo} non mandata al cliente: ${e.message}`);
+      if (e.message !== prima) esito.errori.push(`${d.tipo === 'nota_credito' ? 'Nota di credito' : 'Fattura'} n. ${d.numero_completo} non mandata al cliente: ${e.message}`);
       if (e.message !== 'Indirizzo del destinatario non valido') break; // posta non configurata o ferma: inutile insistere
     }
   }
@@ -430,16 +432,17 @@ async function mandaFatture() {
 async function inviaCopia(d) {
   const pdf = require('./pdf');
   const az = db.getSetting('azienda', {});
-  const aperte = d.scadenze.filter((s) => !s.pagato_il);
+  const nota = d.tipo === 'nota_credito', nome = nota ? 'Nota di credito' : 'Fattura';
+  const aperte = nota ? [] : d.scadenze.filter((s) => !s.pagato_il);
   if (aperte.length && !az.iban) throw errore(400, 'Manca l\'IBAN in Impostazioni → Azienda');
   const residuo = r2(aperte.reduce((t, s) => t + s.importo, 0));
-  const titolo = `Fattura n. ${d.numero_completo} del ${pdf.dataIt(d.data)}`;
+  const titolo = `${nome} n. ${d.numero_completo} del ${pdf.dataIt(d.data)}`;
   await require('./email').invia({
     a: d.cliente.email, oggetto: `${titolo} — ${az.ragione_sociale}`,
     testo: [`Buongiorno,\nin allegato trova la ${titolo.toLowerCase()}: ${d.causale}.`,
-      aperte.length ? `Importo da pagare: ${pdf.euro(residuo)}\nScadenza: ${pdf.dataIt(aperte[0].data)}\nBonifico a: ${az.ragione_sociale}\nIBAN: ${az.iban}\nCausale: Fattura ${d.numero_completo} del ${pdf.dataIt(d.data)}` : `Importo: ${pdf.euro(d.totale)}, già pagato.`,
-      'Questa è una copia di cortesia: la fattura elettronica arriva dal Sistema di Interscambio.', `Cordiali saluti\n${az.ragione_sociale}`].join('\n\n'),
-    allegati: [{ filename: `Fattura ${d.numero_completo.replace(/\//g, '-')}.pdf`, content: await pdf.genera(d) }],
+      aperte.length ? `Importo da pagare: ${pdf.euro(residuo)}\nScadenza: ${pdf.dataIt(aperte[0].data)}\nBonifico a: ${az.ragione_sociale}\nIBAN: ${az.iban}\nCausale: Fattura ${d.numero_completo} del ${pdf.dataIt(d.data)}` : nota ? `Importo stornato: ${pdf.euro(d.totale)}.` : `Importo: ${pdf.euro(d.totale)}, già pagato.`,
+      'Questa è una copia di cortesia: il documento elettronico arriva dal Sistema di Interscambio.', `Cordiali saluti\n${az.ragione_sociale}`].join('\n\n'),
+    allegati: [{ filename: `${nome} ${d.numero_completo.replace(/\//g, '-')}.pdf`, content: await pdf.genera(d) }],
   });
   db.update('documenti', d.id, { email_inviata_il: new Date().toISOString() });
   if (d.cliente_id) db.insert('attivita', { cliente_id: d.cliente_id, tipo: 'email', testo: `Mandata al cliente: ${titolo}` });
@@ -560,7 +563,7 @@ async function sincronizza(fetchImpl) {
   await parte('Pagamenti verso Nyxa', async () => { const r = await segnaPagate(fetchImpl); esito.pagate = r.pagate; esito.errori.push(...r.errori); });
   await parte('Fatture ai clienti', async () => { const r = await mandaFatture(); esito.mandate = r.mandate; esito.errori.push(...r.errori); });
   require('./prove').daDocumenti();
-  db.setSetting('nyxa', { ...db.getSetting('nyxa', {}), ultimo_sync: new Date().toISOString() });
+  db.setSetting('nyxa', { ...db.getSetting('nyxa', {}), ultimo_sync: new Date().toISOString(), ultimo_errore: esito.errori.join(' · ').slice(0, 1000) });
   db.log('nyxa', `Sincronizzazione: ${esito.aziende.nuove + esito.privati.nuovi} clienti nuovi, ${esito.aziende.aggiornate + esito.privati.aggiornati} aggiornati, ${esito.fatture.importate} fatture importate, ${esito.pagamenti.nuovi} pagamenti, ${esito.incassate} fatture incassate, ${esito.ticket.nuovi} ticket nuovi${esito.errori.length ? `, ${esito.errori.length} errori` : ''}`, esito.errori.length ? 'avviso' : 'info');
   return esito;
 }
