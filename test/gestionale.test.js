@@ -317,3 +317,21 @@ test('mailing list: campagne e iscritti da Nyxa', async () => {
   const inv = await chiama('POST', '/mailing/campagne/c1/invia');
   assert.strictEqual(inv.data.total, 42);
 });
+
+test('privati: fattura intestata alla partita IVA', async () => {
+  nyxa.subscribers.push(
+    { id: 'p4', name: 'Sara Neri', email: 'sara@test.it', fiscalCode: 'NRESRA80A41F205X', plan: 'personale', billingPeriod: 'monthly', status: 'active', payer: true, price: 4.5, autoRenew: true, createdAt: giorni(-3),
+      invoice: { to: 'vat', vat: '01234567897', legalName: '', sdi: 'ABC1234', pec: '', billingAddress: 'Via Po 3, 10100 Torino (TO)' } },
+    { id: 'p5', name: 'Ugo Blu', email: 'ugo@test.it', fiscalCode: 'BLUGUO80A01F205X', plan: 'personale', billingPeriod: 'monthly', status: 'active', payer: true, price: 4.5, autoRenew: true, createdAt: giorni(-3),
+      invoice: { to: 'vat', vat: '01234567897', legalName: 'Blu Srl', sdi: '', pec: 'blu@pec.it', billingAddress: 'Via Po 4, 10100 Torino (TO)' } },
+  );
+  assert.strictEqual((await chiama('POST', '/nyxa/sincronizza')).status, 200);
+  const piva = (id) => { const x = db.get('SELECT * FROM clienti WHERE nyxa_id = ?', id); return [x.tipo, x.partita_iva, x.codice_fiscale, x.codice_destinatario, x.pec, x.comune]; };
+  assert.deepStrictEqual(piva('u:p4'), ['privato', '01234567897', '', 'ABC1234', '', 'Torino']);
+  assert.deepStrictEqual(piva('u:p5'), ['azienda', '01234567897', '', '', 'blu@pec.it', 'Torino'], 'stessa P.IVA, account diverso: scheda sua');
+  const xml = (id) => { const x = db.get('SELECT * FROM clienti WHERE nyxa_id = ?', id);
+    return require('../server/lib/fatturapa').genera({ tipo: 'fattura', numero: 1, data: '2026-12-29', righe: [{ descrizione: 'NYXA', quantita: 1, prezzo: 10, aliquota_perc: 22 }], cliente: x }, db.getSetting('azienda')).xml.split('<CessionarioCommittente>')[1]; };
+  assert.match(xml('u:p4'), /<IdCodice>01234567897<\/IdCodice>[\s\S]*<Nome>Sara<\/Nome>/);
+  assert.doesNotMatch(xml('u:p4'), /<CodiceFiscale>/);
+  assert.match(xml('u:p5'), /<Denominazione>Blu Srl<\/Denominazione>/);
+});

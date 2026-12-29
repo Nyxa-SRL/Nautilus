@@ -175,6 +175,8 @@ function unisciDaFonteEsterna(input, fonte) {
   if (!es && dati.codice_fiscale) es = db.get('SELECT * FROM clienti WHERE codice_fiscale = ?', dati.codice_fiscale);
   if (!es && dati.codice_esterno) es = db.get('SELECT * FROM clienti WHERE codice_esterno = ?', dati.codice_esterno);
   if (!es && !dati.partita_iva && !dati.codice_fiscale && dati.ragione_sociale) es = db.get('SELECT * FROM clienti WHERE lower(ragione_sociale) = lower(?)', dati.ragione_sociale);
+  // Un privato di Nyxa con la stessa P.IVA o CF di un altro account Nyxa ha una scheda sua: abbonamento, pagamenti e fatture seguono l'account.
+  if (es?.nyxa_id && dati.nyxa_id?.startsWith('u:') && es.nyxa_id !== dati.nyxa_id) es = null;
   // I dati esterni possono essere sporchi: quelli che non passano i controlli si lasciano fuori invece di scartare la scheda.
   const { errori } = controllaCliente({ tipo: 'azienda', ...es, ...dati });
   for (const k of Object.keys(errori)) if (k !== 'ragione_sociale' && k !== 'nome') delete dati[k];

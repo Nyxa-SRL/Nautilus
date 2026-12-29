@@ -79,11 +79,11 @@ export default function ClienteForm({ cliente, onChiudi, onSalvato }) {
         <Campo label="Prov." className="c1" err={f.errori.provincia}><Input {...campo('provincia')} maxLength={2} style={{ textTransform: 'uppercase' }} /></Campo>
 
         <div className="sezione-form">Dati per la fattura elettronica</div>
-        {!privato && <Campo label="Partita IVA" className="c4" err={f.errori.partita_iva}><Input {...campo('partita_iva')} inputMode="numeric" /></Campo>}
+        <Campo label="Partita IVA" className="c4" err={f.errori.partita_iva}><Input {...campo('partita_iva')} inputMode="numeric" /></Campo>
         <Campo label="Codice fiscale" className="c4" err={f.errori.codice_fiscale}><Input {...campo('codice_fiscale')} style={{ textTransform: 'uppercase' }} /></Campo>
-        <Campo label={v.tipo === 'pa' ? 'Codice univoco ufficio' : 'Codice destinatario SdI'} className={privato ? 'c4' : 'c4'} err={f.errori.codice_destinatario} hint={v.tipo === 'pa' ? '6 caratteri' : '7 caratteri; vuoto = 0000000'}><Input {...campo('codice_destinatario')} maxLength={7} style={{ textTransform: 'uppercase' }} /></Campo>
-        <Campo label="PEC" className={privato ? 'c4' : 'c6'} err={f.errori.pec}><Input {...campo('pec')} type="email" /></Campo>
-        <Campo label="Pagamento abituale" className={privato ? 'c8' : 'c6'}><Scelta vuota="— da scegliere nel documento —" opzioni={(pagamenti || []).filter((p) => p.attiva).map((p) => [p.id, p.nome])} value={v.condizione_pagamento_id} onChange={(e) => set('condizione_pagamento_id', e.target.value)} /></Campo>
+        <Campo label={v.tipo === 'pa' ? 'Codice univoco ufficio' : 'Codice destinatario SdI'} className="c4" err={f.errori.codice_destinatario} hint={v.tipo === 'pa' ? '6 caratteri' : '7 caratteri; vuoto = 0000000'}><Input {...campo('codice_destinatario')} maxLength={7} style={{ textTransform: 'uppercase' }} /></Campo>
+        <Campo label="PEC" className="c6" err={f.errori.pec}><Input {...campo('pec')} type="email" /></Campo>
+        <Campo label="Pagamento abituale" className="c6"><Scelta vuota="— da scegliere nel documento —" opzioni={(pagamenti || []).filter((p) => p.attiva).map((p) => [p.id, p.nome])} value={v.condizione_pagamento_id} onChange={(e) => set('condizione_pagamento_id', e.target.value)} /></Campo>
         {v.tipo === 'pa' && <div className="c12"><Spunta label="Split payment (l'IVA la versa l'ente)" checked={v.split_payment} onChange={(x) => set('split_payment', x)} /></div>}
 
         <div className="sezione-form">Altro</div>

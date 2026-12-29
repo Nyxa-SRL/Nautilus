@@ -127,12 +127,15 @@ function clienteDaAzienda(a) {
 
 // Privato di Nyxa → cliente privato. «Nome e cognome» è un campo unico in Nyxa: l'ultima parola è il cognome.
 const ID_PRIVATO = (id) => `u:${id}`;
+// Fattura chiesta con partita IVA: niente codice fiscale (lo SdI scarta la coppia che non corrisponde); con la ragione sociale la scheda è un'azienda.
 function clienteDaPrivato(u) {
   const parti = String(u.name || '').trim().split(/\s+/).filter(Boolean);
   const cognome = parti.length > 1 ? parti.pop() : '';
+  const f = u.invoice;
   return {
-    nyxa_id: ID_PRIVATO(u.id), tipo: 'privato', nome: parti.join(' '), cognome, codice_fiscale: u.fiscalCode || '',
-    ...(u.invoice ? scomponiIndirizzo(u.invoice.billingAddress || '') : {}),
+    nyxa_id: ID_PRIVATO(u.id), tipo: f?.vat && f.legalName ? 'azienda' : 'privato', nome: parti.join(' '), cognome, codice_fiscale: f?.vat ? '' : u.fiscalCode || '',
+    ...(f?.vat ? { partita_iva: f.vat, ragione_sociale: f.legalName || '', codice_destinatario: f.sdi || '', pec: f.pec || '' } : {}),
+    ...(f ? scomponiIndirizzo(f.billingAddress || '') : {}),
     email: u.email || '', cellulare: u.phone || '', fonte: 'Nyxa', tag: 'nyxa,privato',
     stato: u.status === 'pending_payment' ? 'prospect' : ['cancelled', 'left', 'suspended'].includes(u.status) ? 'inattivo' : 'cliente',
   };
