@@ -310,8 +310,9 @@ async function sincronizzaPagamenti(c, esito, fetchImpl) {
         creato_il: p.createdAt || null, pagato_il: p.paidAt || null, nyxa_fattura_id: p.invoiceId || null, aggiornato_il: new Date().toISOString(),
       };
       const es = db.get('SELECT id, stato, documento_id FROM pagamenti_online WHERE nyxa_id = ?', String(p.id));
-      // Fattura chiesta all'iscrizione: si decide finché il pagamento non è incassato, poi non si tocca più.
-      if (sog.type === 'private' && es?.stato !== 'paid') dati.fattura_richiesta = sog.invoice ? 1 : 0;
+      // Privati: una fattura per ogni pagamento. Si segna finché non è incassato, poi non si tocca più (una bozza eliminata a mano non torna).
+      if (sog.type === 'private' && es?.stato !== 'paid') dati.fattura_richiesta = 1;
+      dati.rimborsato = Number(p.refundedAmount) || 0;
       if (es) db.update('pagamenti_online', es.id, dati); else { db.insert('pagamenti_online', { ...dati, nyxa_id: String(p.id) }); esito.pagamenti.nuovi++; }
       // Fattura di un'azienda pagata online: incassata anche in Nautilus.
       if (c.incassa_da_nyxa !== false && p.status === 'paid' && p.invoiceId && sog.type === 'company') {
@@ -404,7 +405,7 @@ async function segnaPagate(fetchImpl) {
   return esito;
 }
 
-/** Copia in PDF al cliente, una volta sola: fatture di Nyxa da pagare con bonifico (IBAN, importo, scadenza) e fatture chieste dai privati. */
+/** Copia in PDF al cliente, una volta sola: fatture di Nyxa da pagare con bonifico (IBAN, importo, scadenza) e fatture dei privati. */
 async function mandaFatture() {
   const c = config();
   const esito = { mandate: 0, errori: [] };

@@ -155,27 +155,45 @@ function daPagamento(x, { aliquota = 22, utenteId = null } = {}) {
   db.update('pagamenti_online', x.id, { documento_id: d.id });
   return d;
 }
-/** Perché la fattura chiesta da un privato non può partire da sola ('' = può partire). */
+/** Perché la fattura di un privato non può partire da sola ('' = può partire). */
 function motivoPrivato(d, x) {
   const mancanti = datiFatturazioneMancanti(db.get('SELECT * FROM clienti WHERE id = ?', d.cliente_id) || {});
   if (mancanti.length) return `Al cliente mancano: ${mancanti.join(', ')}`;
-  if (x.stato !== 'paid') return 'Il pagamento online è stato rimborsato: decidi se emetterla';
+  if (x.stato !== 'paid' || x.rimborsato > x.importo - 0.01) return 'Il pagamento online è stato rimborsato: decidi se emetterla';
   // Lo scorporo può spostare il totale di un centesimo (4,51 € non esiste con l'IVA al 22%): oltre, c'è qualcosa che non torna.
   if (Math.abs(d.da_pagare - x.importo) > 0.015) return `Online sono stati pagati ${euro(x.importo)}, ma la fattura è di ${euro(d.da_pagare)}`;
   const az = db.getSetting('azienda', {});
   return !az.partita_iva || !az.ragione_sociale ? 'Completa i dati della tua azienda in Impostazioni' : '';
 }
-/** Privati che hanno chiesto la fattura su Nyxa: una per ogni pagamento incassato dopo l'accensione. */
+/** Recesso o rimborso dopo la fattura → nota di credito della sola parte rimborsata. Conta anche le note già fatte a mano. */
+function notaDaRimborso(x, esito) {
+  const note = db.all("SELECT * FROM documenti WHERE tipo = 'nota_credito' AND documento_origine_id = ?", x.documento_id);
+  const resto = Math.round((Math.min(x.rimborsato, x.fatturato) - note.reduce((t, n) => t + n.totale, 0)) * 100) / 100;
+  let bozza = note.find((n) => n.stato === 'bozza' && !n.automatico_fermo && /^Rimborso /.test(n.note_interne || ''));
+  if (!bozza && resto > 0.015) {
+    const f = documenti.carica(x.documento_id), aliquota = f.righe[0]?.aliquota_perc ?? 22;
+    bozza = documenti.crea({
+      tipo: 'nota_credito', cliente_id: f.cliente_id, documento_origine_id: f.id, modalita_pagamento: 'MP08', causale: `Storno parziale o totale fattura n. ${f.numero_completo} del ${f.data} per rimborso`,
+      note_interne: `Rimborso del pagamento online ${x.riferimento || x.nyxa_id}`,
+      righe: [{ descrizione: `Rimborso ${x.descrizione} NYXA`, quantita: 1, prezzo: Math.round((resto / (1 + aliquota / 100)) * 100) / 100, aliquota_perc: aliquota }],
+    });
+    bozza = db.get('SELECT * FROM documenti WHERE id = ?', bozza.id);
+  }
+  if (bozza) emettiOFerma(bozza, '', esito);
+}
+/** Privati: una fattura per ogni pagamento incassato dopo l'accensione, una nota di credito per ogni rimborso. */
 function emettiPrivati() {
   const c = sibill.config();
   const esito = { emesse: 0, ferme: 0, errori: [] };
   if (!c.attivo || c.emetti_nyxa === false || !c.automatico_dal) return esito;
   const scelti = "fattura_richiesta = 1 AND soggetto = 'private' AND cliente_id IS NOT NULL";
-  for (const x of db.all(`SELECT * FROM pagamenti_online WHERE ${scelti} AND documento_id IS NULL AND stato = 'paid' AND importo > 0 AND pagato_il >= ? ORDER BY pagato_il, id`, c.automatico_dal)) db.tx(() => daPagamento(x));
+  for (const x of db.all(`SELECT * FROM pagamenti_online WHERE ${scelti} AND documento_id IS NULL AND stato = 'paid' AND importo > 0 AND rimborsato < importo AND pagato_il >= ? ORDER BY pagato_il, id`, c.automatico_dal)) db.tx(() => daPagamento(x));
   for (const x of db.all(`SELECT * FROM pagamenti_online WHERE ${scelti} AND documento_id IN (SELECT id FROM documenti WHERE stato = 'bozza' AND automatico_fermo = 0) ORDER BY pagato_il, id`)) {
     const d = db.get('SELECT * FROM documenti WHERE id = ?', x.documento_id);
     emettiOFerma(d, motivoPrivato(d, x), esito);
   }
+  for (const x of db.all(`SELECT p.*, d.totale AS fatturato FROM pagamenti_online p JOIN documenti d ON d.id = p.documento_id
+      WHERE p.soggetto = 'private' AND p.rimborsato > 0 AND d.tipo = 'fattura' AND d.stato <> 'bozza' AND d.emesso_il >= ? ORDER BY p.id`, c.automatico_dal)) notaDaRimborso(x, esito);
   return esito;
 }
 
@@ -280,7 +298,7 @@ async function segnaPagate(fetchImpl) {
 
 // ── Anagrafiche di chi paga online senza fattura ──
 /**
- * Chi chiede la fattura arriva su Sibill con la fattura; gli altri privati si creano qui dopo il pagamento, una volta sola.
+ * Di norma ogni privato arriva su Sibill con la sua fattura. Qui si creano quelli con un pagamento senza fattura (bozza eliminata a mano), una volta sola.
  * Si cerca prima per codice fiscale (o P.IVA), per non fare doppioni. Senza codici si cerca per nome solo dopo un invio rimasto
  * senza risposta: due omonimi restano due persone. Un rifiuto non si ripete finché la scheda del cliente non cambia.
  */

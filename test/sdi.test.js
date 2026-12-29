@@ -137,7 +137,7 @@ test('carta non pagata: aspetta; pagata: parte da sola e su Sibill risulta incas
   assert.strictEqual(su.richieste.filter((r) => r.metodo === 'PATCH').length, n, 'una volta sola');
 });
 
-test('privati: chi chiede la fattura la riceve a ogni pagamento, gli altri no', async () => {
+test('privati: fattura a ogni pagamento, tranne quelli di prima e le bozze eliminate a mano', async () => {
   const privato = (extra = {}) => { const id = db.insert('clienti', { codice: `P${++nCli}`, tipo: 'privato', nome: 'Mario', cognome: 'Rossi', codice_fiscale: 'RSSMRA85T10A562S', indirizzo: 'Via Po 3', cap: '10100', comune: 'Torino', provincia: 'TO', ...extra }); return id; };
   const paga = (cliente_id, importo, extra = {}) => db.insert('pagamenti_online', { nyxa_id: `pp${++nInv}`, cliente_id, soggetto: 'private', tipo: 'subscription', descrizione: 'Abbonamento', importo, stato: 'paid', pagato_il: domani(), fattura_richiesta: 1, ...extra });
   const doc = (p) => { const i = db.get('SELECT documento_id AS d FROM pagamenti_online WHERE id = ?', p).d; return i && documenti.carica(i); };
@@ -151,6 +151,24 @@ test('privati: chi chiede la fattura la riceve a ogni pagamento, gli altri no', 
   documenti.elimina(doc(senzaIndirizzo).id);
   await sdi.giro(finto);
   assert.ok(!doc(senzaIndirizzo), 'eliminata a mano: non si rifà');
+  // L'indirizzo arriva dopo: la bozza ferma riparte da sola
+  const k = privato({ indirizzo: '', cap: '', comune: '', provincia: '' }), dopo = paga(k, 4.5);
+  await sdi.giro(finto);
+  assert.strictEqual(doc(dopo).stato, 'bozza');
+  db.update('clienti', k, { indirizzo: 'Via Po 9', cap: '10100', comune: 'Torino', provincia: 'TO' });
+  await sdi.giro(finto);
+  assert.strictEqual(doc(dopo).stato_sdi, 'inviato');
+  // Rimborsi: nota di credito della parte rimborsata, una volta; un rimborso in più aggiunge la differenza
+  const note = (p) => db.all("SELECT totale, stato, stato_sdi FROM documenti WHERE tipo = 'nota_credito' AND documento_origine_id = ? ORDER BY id", doc(p).id).map((n) => [n.totale, n.stato, n.stato_sdi]);
+  db.update('pagamenti_online', si, { rimborsato: 3.15 });
+  await sdi.giro(finto); await sdi.giro(finto);
+  assert.deepStrictEqual(note(si), [[3.15, 'emesso', 'inviato']]);
+  db.update('pagamenti_online', si, { rimborsato: 4.5 });
+  await sdi.giro(finto); await sdi.giro(finto);
+  assert.deepStrictEqual(note(si).map((n) => n[0]), [3.15, 1.35]);
+  const subito = paga(privato(), 4.5, { rimborsato: 4.5 });
+  await sdi.giro(finto);
+  assert.ok(!doc(subito), 'rimborsato per intero prima della fattura: niente da emettere');
 });
 
 test('risposta persa: la fattura arrivata non si rimanda', async () => {

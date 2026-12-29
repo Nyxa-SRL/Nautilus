@@ -154,7 +154,7 @@ Le chiavi sono salvate cifrate e non escono più da Nautilus. Un servizio che no
 1. le fatture di Nyxa **si emettono da sole** quando i dati del cliente ci sono tutti e i conti tornano;
 2. ogni fattura o nota di credito emessa **parte subito per lo SdI**; se Sibill non risponde riprova al giro dopo, senza mandarla due volte;
 3. gli esiti (consegnata, scartata, nel cassetto fiscale) aggiornano la fattura;
-4. i privati che pagano online **senza chiedere la fattura** vengono creati nell'anagrafica di Sibill, una volta sola (si spegne nelle impostazioni). Solo l'anagrafica: il pagamento resta in Nautilus;
+4. ogni pagamento dei privati diventa una fattura, e ogni rimborso una nota di credito. Chi resta senza fattura (bozza eliminata a mano) viene comunque creato nell'anagrafica di Sibill (si spegne nelle impostazioni);
 5. le fatture dei fornitori arrivano in *Ricezione*, con le loro scadenze.
 
 Quello che non può andare avanti da solo è in *Documenti → Da sistemare*, con il motivo: dati mancanti, importo pagato diverso dal totale,
@@ -229,10 +229,11 @@ Cosa arriva da Nyxa:
   piano, prezzo, rinnovo, ritardi e tentativi di addebito. La pagina *Abbonamenti* mostra ricavo ricorrente (MRR), sospesi, nuovi e disdetti.
 - **IVA delle fatture di Nyxa**: vale quella calcolata da Nyxa con Stripe per il paese del cliente; l'aliquota nelle impostazioni serve solo
   se manca. Le fatture a clienti esteri arrivano senza IVA (natura N2.1) e restano in bozza: si controllano e si emettono a mano.
-- **Pagamenti online** (Stripe): registro con esportazione CSV dei corrispettivi (IVA scorporata).
-  Un privato che all'iscrizione risponde sì a «Ti serve la fattura?» la riceve da sola a ogni pagamento: emessa, mandata allo SdI e per email.
-  Lo scorporo dell'IVA può spostare il totale di un centesimo rispetto all'incasso. Per gli altri *Fai la fattura* la prepara dal pagamento.
-  Come trattare gli incassi dei privati (corrispettivi o fattura) va verificato con il commercialista.
+- **Pagamenti online** (Stripe): registro degli incassi con esportazione CSV (IVA scorporata).
+  **Ogni privato riceve la fattura a ogni pagamento**: emessa, mandata allo SdI e per email. Se su Nyxa manca l'indirizzo resta in bozza e riparte da sola
+  quando il cliente lo aggiunge (Nyxa glielo chiede per email). Un rimborso per recesso genera la nota di credito della parte rimborsata.
+  Lo scorporo dell'IVA può spostare il totale di un centesimo rispetto all'incasso. *Fai la fattura* la prepara a mano per i pagamenti di prima.
+  Gli incassi già fatturati non vanno anche nel registro dei corrispettivi.
 - **Assistenza**: le richieste del modulo contatti, del portale e della Suite diventano ticket. Le risposte partono da Nyxa,
   con il suo mittente, e restano anche nel pannello di Nyxa. I ticket aperti a mano (telefono, email) rispondono dalla posta di Nautilus;
   le risposte del cliente per email non rientrano da sole nel ticket: si incollano con «Messaggio del cliente».

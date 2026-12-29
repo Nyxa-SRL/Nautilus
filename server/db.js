@@ -385,6 +385,10 @@ const MIGRATIONS = [
     riferimento TEXT NOT NULL DEFAULT '', movimento TEXT NOT NULL DEFAULT '', utente_id INTEGER REFERENCES utenti(id) ON DELETE SET NULL
   );
   `,
+  // 8 — fattura a ogni pagamento dei privati: quanto è stato rimborsato (per la nota di credito).
+  `
+  ALTER TABLE pagamenti_online ADD COLUMN rimborsato REAL NOT NULL DEFAULT 0;
+  `,
 ];
 
 const PRINCIPALE = 1;

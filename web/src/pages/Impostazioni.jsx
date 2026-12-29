@@ -288,7 +288,7 @@ function Sibill() {
           <div className="c12 col">
             <Spunta label="Emetti da sole le fatture in arrivo da Nyxa, quando i dati ci sono tutti e i conti tornano" checked={v.emetti_nyxa !== false} onChange={(x) => set('emetti_nyxa', x)} disabled={!admin} />
             <Spunta label="Invia allo SdI ogni fattura e nota di credito appena emessa" checked={v.invio_automatico !== false} onChange={(x) => set('invio_automatico', x)} disabled={!admin} />
-            <Spunta label="Crea su Sibill l'anagrafica di chi paga online senza chiedere la fattura" checked={v.crea_anagrafiche !== false} onChange={(x) => set('crea_anagrafiche', x)} disabled={!admin} />
+            <Spunta label="Crea su Sibill l'anagrafica di chi ha pagato online ed è rimasto senza fattura" checked={v.crea_anagrafiche !== false} onChange={(x) => set('crea_anagrafiche', x)} disabled={!admin} />
             <Spunta label="Scarica le fatture dei fornitori" checked={v.scarica_passive !== false} onChange={(x) => set('scarica_passive', x)} disabled={!admin} />
           </div>
           {v.automatico_dal && <Campo label="Fatture emesse da sole dal" className="c4" hint="Quelle di prima si inviano a mano, una per una: potresti averle già mandate con un altro programma"><Input type="date" value={String(v.automatico_dal).slice(0, 10)} onChange={(e) => set('automatico_dal', e.target.value)} disabled={!admin} /></Campo>}
