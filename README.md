@@ -7,6 +7,9 @@ e le chiamate ai servizi che collegate.
 
 Cosa fa:
 
+- **Più società** nella stessa installazione, ognuna con il suo archivio, e un riepilogo di gruppo.
+- **Vendite**: trattative riservate a chi le segue, preventivi accettati online, prove di vendita, risultati per venditore.
+- **Rivenditori**: provvigioni lette da Nyxa e bonifici pronti da fare.
 - **Clienti**: anagrafica completa con validazione di partita IVA, codice fiscale, codice destinatario e PEC, referenti, diario dei contatti, unione dei doppioni.
 - **Documenti**: fatture, note di credito, preventivi e proforma, con PDF, invio per email, incassi e scadenze.
   Sulle fatture con bonifico il PDF porta il **QR di pagamento SEPA** (EPC): il cliente lo inquadra con l'app della banca e trova IBAN, importo e causale.
@@ -97,10 +100,31 @@ Alla registrazione (e poi in *Impostazioni → Vendite*) si scelgono uno o più 
 
 Documenti, fatturazione elettronica, scadenzario e report ci sono sempre.
 
+## Più società
+
+*Impostazioni → Società* (amministratori della prima società). Ogni società ha clienti, fatture, numerazione, conti e collegamenti propri; si passa
+dall'una all'altra dal menu a sinistra. Alla nuova vanno compilati i dati in *Azienda* e collegati i servizi.
+*Gruppo* mostra tutte insieme, senza contare due volte le fatture tra di loro.
+
+## Vendite: trattative, preventivi e prove
+
+- Una **trattativa** la vedono il suo venditore, chi viene aggiunto, l'ufficio e gli amministratori. Il titolare può aggiungere un collega o passarla.
+- **NYXA fino a 500 postazioni**: ogni venditore ha il suo link (pagina *Vendite*). Il cliente si iscrive e paga da solo; la vendita arriva qui a suo nome.
+- **Preventivo**: per aziende, partner o altri prodotti. Il prezzo NYXA viene dal listino di Nyxa; sopra le 500 postazioni si può scontare
+  (per i venditori fino al limite in *Impostazioni → Modello di vendita*, 20% all'inizio). Il cliente apre il link, accetta con un codice via email e su Nyxa nascono contratto e fattura.
+- **Prove di vendita**: invio, apertura, accettazione, fattura e pagamento si registrano da soli; dimostrazioni, prove del servizio e documenti firmati si aggiungono a mano. *Vendite* segnala quelle incomplete.
+- I venditori sono interni: sulle trattative non ci sono provvigioni.
+
+## Rivenditori: provvigioni e bonifici
+
+In *Piattaforma → Rivenditori* ci sono le provvigioni calcolate da Nyxa. Quando il Rivenditore ha mandato il documento, **Fai il bonifico** propone IVA e ritenuta
+(da controllare), poi mostra IBAN, importo, causale e QR. Il bonifico lo fate voi in banca; Nautilus lo riconosce dal codice `RV-…` in causale e lo segna pagato su Nyxa.
+L'IBAN si legge al momento e non resta in Nautilus. Al token di Nyxa servono `promo.view` e `promo.manage`.
+
 ## Dati e backup
 
-- Tutto sta in `dati/nautilus.db`; la chiave che cifra password e token è in `dati/chiave.bin`. **Copiate sempre i due file insieme.**
-- *Impostazioni → Manutenzione → Scarica il backup* scarica una copia coerente dell'archivio anche con Nautilus acceso. Il backup non contiene `chiave.bin`: tenetene una copia a parte, altrimenti dopo un ripristino su un altro PC vanno reinseriti token Nyxa e password email.
+- La prima società sta in `dati/nautilus.db`, le altre in `dati/aziende/`; la chiave che cifra password e token è in `dati/chiave.bin`. **Copiate sempre tutto insieme.**
+- *Impostazioni → Manutenzione → Scarica il backup* scarica una copia coerente dell'archivio anche con Nautilus acceso (uno ZIP, se le società sono più di una). Il backup non contiene `chiave.bin`: tenetene una copia a parte, altrimenti dopo un ripristino su un altro PC vanno reinseriti token Nyxa e password email.
 - Per ripristinare: chiudete Nautilus, sostituite `dati/nautilus.db` con il backup e riavviate.
 - Per spostarlo su un altro PC: copiate la cartella del programma con `dati/`, oppure solo `dati/` in una nuova installazione.
 
@@ -108,13 +132,15 @@ Documenti, fatturazione elettronica, scadenzario e report ci sono sempre.
 
 - **Amministratore**: tutto, impostazioni comprese.
 - **Ufficio**: tutto tranne utenti, posta e backup.
-- **Consulente**: solo i propri clienti e appuntamenti, niente fatturazione.
+- **Consulente** (venditore): solo i propri clienti, appuntamenti, trattative e preventivi, niente fatturazione.
+
+Il ruolo si sceglie società per società. Un amministratore della prima società entra in tutte.
 
 ## Chi fa cosa
 
 | Servizio | Nautilus | Con quale accesso |
 |---|---|---|
-| **Nyxa** | legge clienti, fatture e pagamenti; scrive solleciti, dati fiscali e fatture pagate | token con i permessi scelti |
+| **Nyxa** | legge clienti, fatture, pagamenti e provvigioni; scrive preventivi, solleciti, dati fiscali, fatture e provvigioni pagate | token con i permessi scelti |
 | **Stripe** | legge soltanto; a incassare e rimborsare è Nyxa | chiave limitata `rk_…` in lettura |
 | **Sibill** | manda le fatture allo SdI; legge esiti, fatture dei fornitori e conti diversi da Revolut | token API |
 | **Revolut Business** | legge soltanto | chiave API in lettura |
@@ -128,7 +154,8 @@ Le chiavi sono salvate cifrate e non escono più da Nautilus. Un servizio che no
 1. le fatture di Nyxa **si emettono da sole** quando i dati del cliente ci sono tutti e i conti tornano;
 2. ogni fattura o nota di credito emessa **parte subito per lo SdI**; se Sibill non risponde riprova al giro dopo, senza mandarla due volte;
 3. gli esiti (consegnata, scartata, nel cassetto fiscale) aggiornano la fattura;
-4. le fatture dei fornitori arrivano in *Ricezione*, con le loro scadenze.
+4. i privati che pagano online **senza chiedere la fattura** vengono creati nell'anagrafica di Sibill, una volta sola (si spegne nelle impostazioni). Solo l'anagrafica: il pagamento resta in Nautilus;
+5. le fatture dei fornitori arrivano in *Ricezione*, con le loro scadenze.
 
 Quello che non può andare avanti da solo è in *Documenti → Da sistemare*, con il motivo: dati mancanti, importo pagato diverso dal totale,
 numero già usato, scarto dello SdI. Una fattura scartata si corregge e si rimanda con lo stesso numero, entro 5 giorni.

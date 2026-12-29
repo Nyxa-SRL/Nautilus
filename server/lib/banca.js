@@ -120,8 +120,8 @@ function segnaPagate(movId, cand, chi) {
 }
 
 const FONTI = {
-  revolut: { nome: 'Revolut', attiva: () => !!revolut.config().attivo, leggi: (da, f) => revolut.entrate(da, f), giorni: () => Number(revolut.config().giorni_iniziali) || 60 },
-  sibill: { nome: 'Sibill', attiva: () => { const c = sibill.config(); return !!(c.attivo && c.leggi_conti && (c.conti || []).length); }, leggi: (da, f) => sibill.entrate(da, f), giorni: () => 60 },
+  revolut: { nome: 'Revolut', attiva: () => !!revolut.config().attivo, leggi: (da, f) => revolut.entrate(da, f), uscite: (da, f) => revolut.uscite(da, f), giorni: () => Number(revolut.config().giorni_iniziali) || 60 },
+  sibill: { nome: 'Sibill', attiva: () => { const c = sibill.config(); return !!(c.attivo && c.leggi_conti && (c.conti || []).length); }, leggi: (da, f) => sibill.entrate(da, f), uscite: (da, f) => sibill.uscite(da, f), giorni: () => 60 },
 };
 const fontiAttive = () => Object.keys(FONTI).filter((k) => FONTI[k].attiva());
 const automaticoAcceso = () => revolut.config().abbina_automatico !== false;
@@ -163,6 +163,15 @@ async function sincronizza(fetchImpl) {
     else sibill.aggiorna({ ultima_lettura_conti: quando });
   }
   if (esito.abbinati) db.log('banca', `${esito.abbinati} bonifici abbinati da soli alle fatture`);
+  // Bonifici preparati per i Rivenditori: quando escono dal conto si segnano pagati su Nyxa (lib/rivenditori.js).
+  const rivenditori = require('./rivenditori');
+  const attesa = rivenditori.inAttesaDal();
+  if (attesa) {
+    const uscite = [];
+    for (const [fonte] of letture) { try { uscite.push(...await FONTI[fonte].uscite(attesa, fetchImpl)); } catch (e) { esito.errori.push(`${FONTI[fonte].nome}, uscite: ${e.message}`); } }
+    const r = await rivenditori.riconosci(uscite, fetchImpl);
+    esito.rivenditori = r.riconosciuti; esito.errori.push(...r.errori);
+  }
   // I bonifici riconosciuti arrivano subito a Nyxa, senza aspettare la prossima sincronizzazione: il servizio si attiva da lì.
   try { esito.errori.push(...(await require('./nyxa').segnaPagate(fetchImpl)).errori); } catch (e) { esito.errori.push(`Nyxa: ${e.message}`); }
   return esito;

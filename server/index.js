@@ -18,7 +18,7 @@ function crea() {
   });
   // I caricamenti di file (in base64) hanno un limite più alto, impostato sulla rotta.
   const json = express.json({ limit: '5mb' });
-  app.use('/api', (req, res, next) => (['/ricezione/carica', '/import/simpcrm'].includes(req.path) || /^\/piattaforma\/.+\/import(\/preview)?$/.test(req.path) ? next() : json(req, res, next)));
+  app.use('/api', (req, res, next) => (['/ricezione/carica', '/import/simpcrm'].includes(req.path) || /^\/trattative\/\d+\/prove$/.test(req.path) || /^\/piattaforma\/.+\/import(\/preview)?$/.test(req.path) ? next() : json(req, res, next)));
   // Protezione CSRF: ogni richiesta che modifica deve arrivare dall'interfaccia (intestazione dedicata + JSON).
   app.use('/api', (req, res, next) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
@@ -46,9 +46,9 @@ function crea() {
 
 // Controlli periodici: ogni minuto si guarda quali servizi è ora di sentire. Ognuno per conto suo: se uno non risponde,
 // gli altri vanno avanti. L'ordine conta: prima Nyxa (fatture e pagamenti), poi lo SdI, Stripe e la banca.
+// Ogni società ha i suoi collegamenti e i suoi tempi: se una è ferma ad aspettare un servizio, le altre vanno avanti.
 function avviaControlli() {
-  const ultimo = {};
-  let occupato = false;
+  const stato = db.perAzienda(() => ({ ultimo: {}, occupato: false }));
   const servizi = [
     ['nyxa', () => db.getSetting('nyxa', {}), () => require('./lib/nyxa').sincronizza()],
     ['sdi', () => db.getSetting('sibill', {}), () => require('./lib/sdi').giro()],
@@ -61,11 +61,12 @@ function avviaControlli() {
     }, () => require('./lib/banca').sincronizza()],
   ];
   const giro = async () => {
-    if (occupato) return; // il giro di prima non è ancora finito
-    occupato = true;
-    try { await tutti(); } finally { occupato = false; }
+    const s = stato();
+    if (s.occupato) return; // il giro di prima non è ancora finito
+    s.occupato = true;
+    try { await tutti(s.ultimo); } catch (e) { console.error(e); } finally { s.occupato = false; }
   };
-  const tutti = async () => {
+  const tutti = async (ultimo) => {
     for (const [nome, conf, fai] of servizi) {
       try {
         const c = conf();
@@ -82,7 +83,7 @@ function avviaControlli() {
       if (so.automatici && adesso.getHours() >= 9 && String(so.ultimo_giro || '').slice(0, 10) !== adesso.toISOString().slice(0, 10)) await require('./lib/solleciti').giroAutomatico();
     } catch (e) { db.log('solleciti', e.message, 'avviso'); }
   };
-  return setInterval(giro, 60e3).unref();
+  return setInterval(() => { for (const a of require('./lib/aziende').elenco()) db.inAzienda(a.id, giro); }, 60e3).unref();
 }
 
 function apriBrowser(url) {

@@ -11,6 +11,9 @@ const STATI = ['lead', 'prospect', 'cliente', 'inattivo'];
 
 const NOME_SQL = "CASE WHEN c.tipo = 'privato' AND (c.nome <> '' OR c.cognome <> '') THEN trim(c.cognome || ' ' || c.nome) ELSE c.ragione_sociale END";
 
+// Trattativa `t` del consulente `@mio`: titolare o aggiunto (stessa regola di lib/vendite.js).
+const MIA = '(t.consulente_id = @mio OR EXISTS (SELECT 1 FROM trattativa_consulenti tc WHERE tc.trattativa_id = t.id AND tc.consulente_id = @mio))';
+
 const soloCifre = (s) => String(s || '').replace(/\D/g, '');
 
 /**
@@ -38,7 +41,7 @@ function elenco(f = {}, utente = null) {
   if (f.tag) { where.push("(',' || c.tag || ',') LIKE @tag"); p.tag = `%,${String(f.tag).trim()},%`; }
   if (f.da_ricontattare) where.push("c.prossima_azione_il IS NOT NULL AND c.prossima_azione_il <= date('now')");
   if (f.dati_incompleti) where.push("(c.indirizzo = '' OR (c.partita_iva = '' AND c.codice_fiscale = ''))");
-  if (utente?.ruolo === 'consulente') { where.push('c.consulente_id = @mio'); p.mio = utente.consulente_id || -1; }
+  if (utente?.ruolo === 'consulente') { where.push(`(c.consulente_id = @mio OR EXISTS (SELECT 1 FROM trattative t WHERE t.cliente_id = c.id AND ${MIA}))`); p.mio = utente.consulente_id || -1; }
   const ordine = {
     nome: `${NOME_SQL} COLLATE NOCASE`, recenti: 'c.creato_il DESC', ultimo_contatto: 'c.ultimo_contatto IS NULL, c.ultimo_contatto DESC',
     fatturato: 'fatturato DESC',
@@ -57,13 +60,15 @@ function elenco(f = {}, utente = null) {
 function scheda(id, utente = null) {
   const c = db.get(`SELECT c.*, ${NOME_SQL} AS nome_visualizzato, k.nome AS consulente_nome FROM clienti c LEFT JOIN consulenti k ON k.id = c.consulente_id WHERE c.id = ?`, id);
   if (!c) return null;
-  if (utente?.ruolo === 'consulente' && c.consulente_id !== utente.consulente_id) throw errore(403, 'Questo cliente è assegnato a un altro consulente');
+  controllaAccesso(c, utente);
+  // Un venditore vede il cliente, non le trattative dei colleghi: chi le segue lo sa solo l'ufficio.
+  const mio = utente?.ruolo === 'consulente' ? utente.consulente_id || -1 : null;
   c.referenti = db.all('SELECT * FROM referenti WHERE cliente_id = ? ORDER BY nome', id);
-  c.attivita = db.all('SELECT a.*, u.nome AS utente_nome FROM attivita a LEFT JOIN utenti u ON u.id = a.utente_id WHERE a.cliente_id = ? ORDER BY a.creato_il DESC, a.id DESC LIMIT 200', id);
+  c.attivita = db.all('SELECT a.*, u.nome AS utente_nome FROM attivita a LEFT JOIN utenti u ON u.id = a.utente_id LEFT JOIN trattative t ON t.id = a.trattativa_id WHERE a.cliente_id = @id AND (@mio IS NULL OR a.trattativa_id IS NULL OR ' + MIA + ') ORDER BY a.creato_il DESC, a.id DESC LIMIT 200', [{ id, mio }]);
   c.appuntamenti = db.all(`SELECT a.*, (SELECT group_concat(k.nome, ', ') FROM appuntamento_consulenti ac JOIN consulenti k ON k.id = ac.consulente_id WHERE ac.appuntamento_id = a.id) AS consulenti
     FROM appuntamenti a WHERE a.cliente_id = ? ORDER BY a.inizio DESC`, id);
   c.documenti = db.all("SELECT id, tipo, sezionale, numero, data, stato, stato_sdi, totale, da_pagare FROM documenti WHERE cliente_id = ? ORDER BY data DESC, id DESC", id);
-  c.trattative = db.all('SELECT * FROM trattative WHERE cliente_id = ? ORDER BY aggiornato_il DESC', id);
+  c.trattative = db.all(`SELECT t.* FROM trattative t WHERE t.cliente_id = @id AND (@mio IS NULL OR ${MIA}) ORDER BY t.aggiornato_il DESC`, [{ id, mio }]);
   c.followup = db.all("SELECT * FROM followup WHERE cliente_id = ? ORDER BY data_prevista", id);
   c.scadenze = db.all(`SELECT s.*, d.tipo, d.numero, d.sezionale FROM scadenze s JOIN documenti d ON d.id = s.documento_id WHERE d.cliente_id = ? ORDER BY s.data`, id);
   const fatt = db.get(`SELECT COALESCE(SUM(CASE WHEN tipo = 'nota_credito' THEN -imponibile ELSE imponibile END),0) AS totale,
@@ -76,8 +81,15 @@ function scheda(id, utente = null) {
     appuntamenti: c.appuntamenti.length, vendite: c.appuntamenti.filter((a) => a.venduto).length,
   };
   c.dati_mancanti = datiFatturazioneMancanti(c);
-  c.doppioni = possibiliDoppioni(c).filter((d) => d.id !== c.id);
+  c.doppioni = mio === null ? possibiliDoppioni(c).filter((d) => d.id !== c.id) : [];
   return c;
+}
+
+/** Un venditore lavora con i suoi clienti e con quelli delle trattative in cui c'è. */
+function controllaAccesso(c, utente) {
+  if (utente?.ruolo !== 'consulente') return;
+  const mio = utente.consulente_id || -1;
+  if (c.consulente_id !== mio && !db.get(`SELECT 1 FROM trattative t WHERE t.cliente_id = @id AND ${MIA}`, [{ id: c.id, mio }])) throw errore(403, 'Questo cliente è assegnato a un altro consulente');
 }
 
 function prossimoCodice() {
@@ -101,6 +113,13 @@ function possibiliDoppioni(c) {
     .map((d) => ({ ...d, nome_visualizzato: nomeCliente(d) }));
 }
 
+/** Per un venditore i clienti dei colleghi si contano ma non si mostrano. */
+function doppioniPer(lista, utente) {
+  if (utente?.ruolo !== 'consulente') return { visibili: lista, nascosti: 0 };
+  const visibili = lista.filter((d) => { try { controllaAccesso(db.get('SELECT id, consulente_id FROM clienti WHERE id = ?', d.id), utente); return true; } catch { return false; } });
+  return { visibili, nascosti: lista.length - visibili.length };
+}
+
 function prepara(input, esistente = {}) {
   const dati = normalizzaCliente(Object.fromEntries(CAMPI.filter((k) => input[k] !== undefined).map((k) => [k, input[k]])));
   const unito = { ...esistente, ...dati };
@@ -115,11 +134,15 @@ function prepara(input, esistente = {}) {
 
 function crea(input, utente = null) {
   const { dati, avvisi } = prepara({ stato: 'lead', ...input });
-  if (!input.ignora_doppioni) {
+  // L'ufficio può creare lo stesso una scheda simile; un venditore no, se il cliente è di un collega.
+  if (!input.ignora_doppioni || utente?.ruolo === 'consulente') {
     const doppi = possibiliDoppioni(dati);
-    if (doppi.length) throw errore(409, 'Esiste già un cliente simile', { doppioni: doppi });
+    if (doppi.length && !(input.ignora_doppioni && !doppioniPer(doppi, utente).nascosti)) {
+      const { visibili, nascosti } = doppioniPer(doppi, utente);
+      throw errore(409, nascosti ? 'Questo cliente è già in anagrafica ed è seguito da un altro venditore: chiedi all\'ufficio' : 'Esiste già un cliente simile', { doppioni: visibili, bloccato: nascosti > 0 });
+    }
   }
-  if (utente?.ruolo === 'consulente' && !dati.consulente_id) dati.consulente_id = utente.consulente_id;
+  if (utente?.ruolo === 'consulente') dati.consulente_id = utente.consulente_id;
   if (!dati.codice) dati.codice = prossimoCodice();
   const id = db.insert('clienti', dati, CAMPI);
   db.insert('attivita', { cliente_id: id, tipo: 'sistema', testo: 'Scheda creata', utente_id: utente?.id || null });
@@ -129,8 +152,9 @@ function crea(input, utente = null) {
 function modifica(id, input, utente = null) {
   const esistente = db.get('SELECT * FROM clienti WHERE id = ?', id);
   if (!esistente) throw errore(404, 'Cliente non trovato');
-  if (utente?.ruolo === 'consulente' && esistente.consulente_id !== utente.consulente_id) throw errore(403, 'Questo cliente è assegnato a un altro consulente');
+  controllaAccesso(esistente, utente);
   const { dati, avvisi } = prepara(input, esistente);
+  if (utente?.ruolo === 'consulente') delete dati.consulente_id; // l'assegnazione la cambia l'ufficio, o il passaggio di una trattativa
   if (dati.stato && dati.stato !== esistente.stato) db.insert('attivita', { cliente_id: id, tipo: 'sistema', testo: `Stato: ${esistente.stato} → ${dati.stato}`, utente_id: utente?.id || null });
   db.update('clienti', id, { ...dati, aggiornato_il: new Date().toISOString() }, [...CAMPI, 'aggiornato_il']);
   return { cliente: scheda(id), avvisi };
@@ -157,6 +181,7 @@ function unisci(inId, daId, utente = null) {
     const nyxa = b.nyxa_id && !a.nyxa_id ? b.nyxa_id : null;
     db.run('DELETE FROM clienti WHERE id = ?', daId);
     if (nyxa) patch.nyxa_id = nyxa;
+    if (!a.sibill_id && b.sibill_id) Object.assign(patch, { sibill_id: b.sibill_id, sibill_errore: '' });
     db.update('clienti', inId, { ...patch, aggiornato_il: new Date().toISOString() });
     db.insert('attivita', { cliente_id: inId, tipo: 'sistema', testo: `Unita la scheda di ${nomeCliente(b)} (${b.codice})`, utente_id: utente?.id || null });
     return scheda(inId);
@@ -206,4 +231,4 @@ function aggiungiAttivita(clienteId, input, utente) {
 
 const tags = () => [...new Set(db.all("SELECT tag FROM clienti WHERE tag <> ''").flatMap((r) => r.tag.split(',')))].sort();
 
-module.exports = { elenco, scheda, crea, modifica, elimina, unisci, unisciDaFonteEsterna, possibiliDoppioni, aggiungiAttivita, tags, CAMPI, STATI, NOME_SQL };
+module.exports = { elenco, scheda, crea, modifica, elimina, unisci, unisciDaFonteEsterna, possibiliDoppioni, aggiungiAttivita, doppioniPer, controllaAccesso, tags, CAMPI, STATI, NOME_SQL };

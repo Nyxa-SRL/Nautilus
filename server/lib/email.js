@@ -19,17 +19,17 @@ function salvaConfig(input) {
 }
 const pubblica = () => { const c = db.getSetting('email', {}); return { ...c, password: undefined, password_impostata: !!c.password }; };
 
-let trasporto = null;
-let firmaTrasporto = '';
+const stato = db.perAzienda(() => ({ trasporto: null, firma: '' })); // ogni società ha il suo server di posta
 function getTrasporto() {
   const c = config();
   if (!c.host) throw errore(400, 'Configura il server di posta in Impostazioni → Email');
   const firma = JSON.stringify([c.host, c.porta, c.sicuro, c.utente, c.password]);
-  if (!trasporto || firma !== firmaTrasporto) {
-    trasporto = nodemailer.createTransport({ host: c.host, port: Number(c.porta) || 587, secure: !!c.sicuro, auth: c.utente ? { user: c.utente, pass: c.password } : undefined });
-    firmaTrasporto = firma;
+  const s = stato();
+  if (!s.trasporto || firma !== s.firma) {
+    s.trasporto = nodemailer.createTransport({ host: c.host, port: Number(c.porta) || 587, secure: !!c.sicuro, auth: c.utente ? { user: c.utente, pass: c.password } : undefined });
+    s.firma = firma;
   }
-  return { t: trasporto, c };
+  return { t: s.trasporto, c };
 }
 
 async function invia({ a, oggetto, testo, allegati = [] }) {

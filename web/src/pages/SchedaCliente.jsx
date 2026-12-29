@@ -51,6 +51,8 @@ export default function SchedaCliente({ id }) {
             {c.consulente_nome && <span className="small muted row"><Icona n="rete" s={14} />{c.consulente_nome}</span>}
             {c.tag && c.tag.split(',').map((t) => <span className="tag" key={t}>{t}</span>)}
             {c.nyxa_id && <Badge c="acqua" nodot>Da Nyxa</Badge>}
+            {staff && c.sibill_id && <Badge c="grigio" nodot>Su Sibill</Badge>}
+            {staff && c.sibill_errore && <Badge c="rosso" title={c.sibill_errore}>Non creato su Sibill</Badge>}
           </div>
         </div>
         <div className="row-wrap">
@@ -115,9 +117,9 @@ export default function SchedaCliente({ id }) {
               </tbody></table>
             ))}
             {tab === 'scadenze' && <ScadenzeCliente c={c} ricarica={ricarica} />}
-            {tab === 'trattative' && (c.trattative.length === 0 ? <Vuoto icona="trattative">Nessuna trattativa. <a href="#/trattative">Apri le trattative</a></Vuoto> : (
+            {tab === 'trattative' && (c.trattative.length === 0 ? <Vuoto icona="trattative">Nessuna trattativa. <a href={`#/trattative?nuovo=1&cliente=${c.id}&nome=${encodeURIComponent(c.nome_visualizzato || c.ragione_sociale || '')}`}>Iniziane una</a></Vuoto> : (
               <ul className="lista">{c.trattative.map((t) => (
-                <li key={t.id}><div className="grow"><b>{t.titolo}</b><div className="small muted">{FASI.find(([k]) => k === t.fase)?.[1]} · {t.probabilita}%{t.chiusura_prevista ? ` · chiusura ${data(t.chiusura_prevista)}` : ''}</div></div><b className="num">{euro(t.valore)}</b></li>
+                <li key={t.id}><div className="grow"><a href={`#/trattative/${t.id}`}><b>{t.titolo}</b></a><div className="small muted">{FASI.find(([k]) => k === t.fase)?.[1]} · {t.probabilita}%{t.chiusura_prevista ? ` · chiusura ${data(t.chiusura_prevista)}` : ''}</div></div><b className="num">{euro(t.valore)}</b></li>
               ))}</ul>
             ))}
             {tab === 'richiami' && <RichiamiCliente c={c} ricarica={ricarica} />}

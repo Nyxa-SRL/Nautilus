@@ -173,3 +173,12 @@ test('causale con il numero che il cliente vede su Nyxa', () => {
   for (const c of ['Fattura 2026/0007', 'saldo NYXA 2026-7', 'fattura 12']) assert.ok(citaNumero(c, doc), c);
   for (const c of ['Fattura 2026/0070', 'rif 12026/7', '2026/07/15', 'bonifico']) assert.ok(!citaNumero(c, doc), c);
 });
+
+test('Revolut: le uscite si leggono a parte, con importo positivo', async () => {
+  const revolut = require('../server/lib/revolut');
+  revolut.salvaConfig({ attivo: true, chiave: 'chiave-di-prova' });
+  const tx = (id, amount, extra = {}) => ({ id, type: 'transfer', state: 'completed', created_at: '2026-12-10T10:00:00Z', completed_at: '2026-12-10T10:00:00Z', reference: 'Provvigioni RV-ABCDEF12', legs: [{ leg_id: 'l', amount, currency: 'EUR' }], ...extra });
+  const finto = async () => new Response(JSON.stringify([tx('a', -80), tx('b', 50), tx('c', -10, { state: 'pending' })]), { status: 200 });
+  assert.deepStrictEqual((await revolut.uscite('2026-12-01', finto)).map((x) => [x.importo, x.causale]), [[80, 'Provvigioni RV-ABCDEF12']]);
+  assert.deepStrictEqual((await revolut.entrate('2026-12-01', finto)).map((x) => x.importo), [50]);
+});

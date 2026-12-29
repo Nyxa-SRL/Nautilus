@@ -3,10 +3,19 @@ export class ErroreApi extends Error {
   constructor(msg, status, extra = {}) { super(msg); this.status = status; Object.assign(this, extra); }
 }
 
+// Società su cui si lavora: vale per scheda del browser (sessionStorage), con l'ultima scelta come partenza (localStorage).
+const CHIAVE = 'nautilus:azienda';
+export const aziendaCorrente = () => sessionStorage.getItem(CHIAVE) || localStorage.getItem(CHIAVE) || '';
+export function scegliAzienda(id) {
+  for (const s of [sessionStorage, localStorage]) { if (id) s.setItem(CHIAVE, String(id)); else s.removeItem(CHIAVE); }
+}
+/** Indirizzo API da aprire direttamente (download, iframe): lì l'intestazione non passa, la società va nell'indirizzo. */
+export const indirizzo = (percorso) => { const a = aziendaCorrente(); return `/api${percorso}${a ? `${percorso.includes('?') ? '&' : '?'}azienda=${encodeURIComponent(a)}` : ''}`; };
+
 export async function api(percorso, { metodo = 'GET', body, segnale } = {}) {
   const res = await fetch(`/api${percorso}`, {
     method: metodo,
-    headers: { 'Content-Type': 'application/json', 'X-Nautilus': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-Nautilus': '1', ...(aziendaCorrente() ? { 'X-Azienda': aziendaCorrente() } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: 'same-origin',
     signal: segnale,
@@ -38,7 +47,7 @@ export async function fileInBase64(files) {
 /** Scarica un file da un indirizzo API (GET) aprendo il download del browser. */
 export function scarica(percorso) {
   const a = document.createElement('a');
-  a.href = `/api${percorso}`;
+  a.href = indirizzo(percorso);
   a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();

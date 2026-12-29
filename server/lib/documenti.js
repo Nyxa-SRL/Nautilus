@@ -9,7 +9,7 @@ const fatturapa = require('./fatturapa');
 const errore = (status, msg) => Object.assign(new Error(msg), { status });
 const TIPI = ['preventivo', 'proforma', 'fattura', 'nota_credito'];
 const ELETTRONICI = ['fattura', 'nota_credito'];
-const CAMPI = ['tipo', 'data', 'cliente_id', 'causale', 'note', 'note_interne', 'condizione_pagamento_id', 'modalita_pagamento', 'split_payment', 'trattativa_id', 'appuntamento_id', 'documento_origine_id', 'sezionale'];
+const CAMPI = ['tipo', 'data', 'cliente_id', 'causale', 'note', 'note_interne', 'condizione_pagamento_id', 'modalita_pagamento', 'split_payment', 'trattativa_id', 'appuntamento_id', 'documento_origine_id', 'sezionale', 'valido_fino'];
 const CAMPI_CLIENTE = ['id', 'tipo', 'ragione_sociale', 'nome', 'cognome', 'partita_iva', 'codice_fiscale', 'codice_destinatario', 'pec', 'indirizzo', 'cap', 'comune', 'provincia', 'nazione', 'email', 'telefono', 'cellulare'];
 
 const sezionalePredefinito = (tipo) => {
@@ -22,6 +22,7 @@ function carica(id) {
   if (!d) return null;
   d.cliente = JSON.parse(d.cliente || '{}');
   d.nyxa_ref = d.nyxa_ref ? JSON.parse(d.nyxa_ref) : null;
+  d.offerta = d.offerta ? JSON.parse(d.offerta) : null;
   d.righe = db.all('SELECT * FROM documento_righe WHERE documento_id = ? ORDER BY ordine, id', id);
   d.scadenze = db.all('SELECT * FROM scadenze WHERE documento_id = ? ORDER BY data', id);
   d.notifiche = db.all('SELECT * FROM notifiche_sdi WHERE documento_id = ? ORDER BY ricevuta_il', id);
@@ -80,6 +81,8 @@ function modifica(id, input) {
     const ammessi = d.tipo === 'preventivo' ? ['stato', 'note_interne'] : ['note_interne'];
     const patch = Object.fromEntries(Object.entries(input).filter(([k]) => ammessi.includes(k)));
     if (patch.stato && !['emesso', 'accettato', 'rifiutato'].includes(patch.stato)) throw errore(400, 'Stato non valido');
+    // Le offerte NYXA diventano un contratto solo quando il cliente le accetta online: segnarle qui non attiverebbe nulla.
+    if (patch.stato === 'accettato' && d.offerta) throw errore(409, 'Questa offerta si accetta su Nyxa, dal link mandato al cliente');
     db.update('documenti', id, { ...patch, aggiornato_il: new Date().toISOString() });
     return carica(id);
   }
@@ -88,7 +91,8 @@ function modifica(id, input) {
     if (input.cliente_id !== undefined) patch.cliente = JSON.stringify(copiaCliente(input.cliente_id));
     db.update('documenti', id, patch, [...CAMPI, 'cliente']);
     const nuovo = { ...d, ...patch };
-    salvaRigheETotali(id, input.righe ? normalizzaRighe(input.righe) : d.righe, nuovo);
+    // Prezzo e righe di un'offerta NYXA vengono dal listino di Nyxa: per cambiarli si fa un preventivo nuovo.
+    salvaRigheETotali(id, input.righe && !d.offerta ? normalizzaRighe(input.righe) : d.righe, nuovo);
     return carica(id);
   });
 }
@@ -124,7 +128,7 @@ function emetti(id) {
     if (d.tipo === 'fattura' || d.tipo === 'nota_credito') {
       db.run("UPDATE clienti SET stato = 'cliente', aggiornato_il = datetime('now') WHERE id = ? AND stato IN ('lead','prospect')", d.cliente_id);
     }
-    db.insert('attivita', { cliente_id: d.cliente_id, tipo: 'sistema', testo: `Emesso ${etichetta(d.tipo)} n. ${numero}${d.sezionale ? '/' + d.sezionale : ''} — ${d.totale.toFixed(2)} €` });
+    db.insert('attivita', { cliente_id: d.cliente_id, trattativa_id: d.trattativa_id || null, tipo: 'sistema', testo: `Emesso ${etichetta(d.tipo)} n. ${numero}${d.sezionale ? '/' + d.sezionale : ''} — ${d.totale.toFixed(2)} €` });
     return carica(id);
   });
 }
@@ -147,6 +151,7 @@ function converti(id, verso, utenteId) {
   const d = carica(id);
   if (!d) throw errore(404, 'Documento non trovato');
   if (verso === 'fattura' && !['preventivo', 'proforma'].includes(d.tipo)) throw errore(400, 'Si fattura solo da un preventivo o una proforma');
+  if (d.offerta) throw errore(409, 'La fattura di un\'offerta NYXA nasce su Nyxa quando il cliente accetta, e arriva qui da sola');
   if (verso === 'nota_credito' && (d.tipo !== 'fattura' || d.stato === 'bozza')) throw errore(400, 'La nota di credito si fa da una fattura emessa');
   const nuovo = crea({
     tipo: verso, cliente_id: d.cliente_id, causale: verso === 'nota_credito' ? `Storno fattura n. ${d.numero_completo} del ${d.data}` : d.causale,

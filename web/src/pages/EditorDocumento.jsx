@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Icona from '../icone.jsx';
 import { Avviso, Badge, BadgeDa, Btn, Campo, Caricamento, Card, Input, Area, Modale, Scelta, SceltaCliente, Vuoto, useApp, useAzione, useConferma, useDati, vai } from '../ui.jsx';
-import { del, get, post, put, scarica } from '../api.js';
+import { del, get, indirizzo, post, put, scarica } from '../api.js';
 import { MODALITA, STATI_DOC, STATI_SDI, TIPI_DOC, data, dataOra, euro, oggiIso, numeroDoc } from '../formato.js';
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
@@ -41,12 +41,12 @@ export default function EditorDocumento({ id, query = {} }) {
 }
 
 function Bozza({ doc, nuovo, onRicarica }) {
-  const { toast } = useApp();
+  const { toast, staff } = useApp();
   const conferma = useConferma();
   const { dati: articoli } = useDati('/articoli');
   const { dati: aliquote } = useDati('/aliquote');
   const { dati: pagamenti } = useDati('/condizioni-pagamento');
-  const { dati: imp } = useDati('/impostazioni');
+  const { dati: imp } = useDati(staff ? '/impostazioni' : null);
   const [esegui, occupato] = useAzione();
   const [v, setV] = useState(() => {
     const d = doc || { ...nuovo, data: oggiIso(), causale: '', note: '', note_interne: '', condizione_pagamento_id: '', modalita_pagamento: 'MP05', split_payment: false, righe: [] };
@@ -68,7 +68,7 @@ function Bozza({ doc, nuovo, onRicarica }) {
     if (!doc && imp?.documenti?.note_predefinite_fattura && v.tipo === 'fattura' && !v.note) set('note', imp.documenti.note_predefinite_fattura);
   }, [imp]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const { dati: sdi } = useDati('/sdi/da-sistemare');
+  const { dati: sdi } = useDati(staff ? '/sdi/da-sistemare' : null);
   const fermo = async (si) => { await esegui(() => post(`/documenti/${doc.id}/fermo`, { fermo: si }), si ? 'Non partirà da sola' : 'Ripartirà al prossimo controllo'); onRicarica(); };
   const tot = useMemo(() => stimaTotali(v.righe, { split: v.split_payment, bolloAuto: imp?.documenti?.bollo_automatico !== false && imp?.documenti?.bollo_addebita_cliente !== false, tipo: v.tipo }), [v.righe, v.split_payment, v.tipo, imp]);
   const setRiga = (i, patch) => set('righe', v.righe.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -98,12 +98,12 @@ function Bozza({ doc, nuovo, onRicarica }) {
     try { const e = await post(`/documenti/${r.id}/emetti`); toast(`${TIPI_DOC[e.tipo]} n. ${e.numero_completo} emessa${e.sdi_errore ? `, ma non inviata: ${e.sdi_errore}` : e.stato_sdi === 'inviato' ? ' e inviata allo SdI' : ''}`, e.sdi_errore ? 'errore' : undefined); vai(`/documenti/${r.id}`); if (doc) onRicarica(); }
     catch (x) { toast(x.message, 'errore'); if (!doc) vai(`/documenti/${r.id}`); }
   });
-  const elimina = async () => { if (await conferma('Eliminare la bozza?', { ok: 'Elimina', pericolo: true })) { await esegui(() => del(`/documenti/${doc.id}`), 'Bozza eliminata'); vai('/documenti'); } };
+  const elimina = async () => { if (await conferma('Eliminare la bozza?', { ok: 'Elimina', pericolo: true })) { await esegui(() => del(`/documenti/${doc.id}`), 'Bozza eliminata'); vai(doc.trattativa_id ? `/trattative/${doc.trattativa_id}` : '/documenti'); } };
   const pagamento = (pagamenti || []).find((p) => String(p.id) === String(v.condizione_pagamento_id));
 
   return (
     <>
-      <div className="crumb"><a href="#/documenti">Documenti</a> / {doc ? 'Bozza' : 'Nuovo'}</div>
+      <div className="crumb">{v.trattativa_id ? <a href={`#/trattative/${v.trattativa_id}`}>Trattativa</a> : <a href="#/documenti">Documenti</a>} / {doc ? 'Bozza' : 'Nuovo'}</div>
       <div className="page-head">
         <div>
           <h1>{doc ? `${TIPI_DOC[v.tipo]} in bozza` : `Nuov${v.tipo === 'preventivo' ? 'o' : 'a'} ${TIPI_DOC[v.tipo].toLowerCase()}`}</h1>
@@ -112,10 +112,12 @@ function Bozza({ doc, nuovo, onRicarica }) {
         <div className="row-wrap">
           {doc && <Btn v="ghost" icona="cestino" onClick={elimina}>Elimina</Btn>}
           <Btn icona="ok" onClick={() => salva()} disabled={occupato}>Salva bozza</Btn>
-          <Btn v="primario" icona="invia" onClick={emetti} disabled={occupato}>Emetti</Btn>
+          {doc && v.tipo === 'preventivo' && v.trattativa_id ? <Btn v="primario" icona="invia" onClick={() => vai(`/trattative/${v.trattativa_id}`)}>Mandalo dalla trattativa</Btn>
+            : <Btn v="primario" icona="invia" onClick={emetti} disabled={occupato}>Emetti</Btn>}
         </div>
       </div>
 
+      {doc?.offerta && <div className="mb"><Avviso>Prezzo e righe vengono dal listino di Nyxa. Per cambiarli fai un preventivo nuovo dalla trattativa.</Avviso></div>}
       {doc?.nyxa_ref && sdi?.attivo && (doc.automatico_fermo || doc.automatico_motivo) ? (
         <div className="mb"><Avviso tipo="ambra"><div className="row-wrap"><span className="grow">{doc.automatico_fermo ? 'Questa fattura di Nyxa l\'hai fermata: non si emette da sola.' : `Non è partita da sola: ${doc.automatico_motivo}`}</span>
           <Btn sm onClick={() => fermo(!doc.automatico_fermo)} disabled={occupato}>{doc.automatico_fermo ? 'Fai ripartire' : 'Non emetterla da sola'}</Btn></div></Avviso></div>
@@ -194,12 +196,12 @@ function Bozza({ doc, nuovo, onRicarica }) {
 }
 
 function Emesso({ doc: d, onRicarica }) {
-  const { toast } = useApp();
+  const { toast, staff } = useApp();
   const conferma = useConferma();
   const [esegui, occupato] = useAzione();
   const [mail, setMail] = useState(false);
   const [sdi, setSdi] = useState(false);
-  const { dati: sdiConf } = useDati('/sdi/da-sistemare');
+  const { dati: sdiConf } = useDati(staff ? '/sdi/da-sistemare' : null);
   const elettronico = ['fattura', 'nota_credito'].includes(d.tipo);
   const oggi = oggiIso();
 
@@ -223,7 +225,7 @@ function Emesso({ doc: d, onRicarica }) {
 
   return (
     <>
-      <div className="crumb"><a href="#/documenti">Documenti</a> / {TIPI_DOC[d.tipo]} {d.numero_completo}</div>
+      <div className="crumb">{d.trattativa_id ? <a href={`#/trattative/${d.trattativa_id}`}>Trattativa</a> : <a href="#/documenti">Documenti</a>} / {TIPI_DOC[d.tipo]} {d.numero_completo}</div>
       <div className="page-head">
         <div>
           <h1>{TIPI_DOC[d.tipo]} n. {d.numero_completo} <span className="muted" style={{ fontWeight: 400 }}>del {data(d.data)}</span></h1>
@@ -236,17 +238,17 @@ function Emesso({ doc: d, onRicarica }) {
         </div>
         <div className="row-wrap">
           <Btn icona="stampa" onClick={() => scarica(`/documenti/${d.id}/pdf?scarica=1`)}>PDF</Btn>
-          <Btn icona="posta" onClick={() => setMail(true)}>Email</Btn>
+          {staff && <Btn icona="posta" onClick={() => setMail(true)}>Email</Btn>}
           {inviabile && <Btn icona="invia" v="primario" onClick={inviaSdi} disabled={occupato || !sdiConf?.attivo} title={sdiConf?.attivo ? '' : 'Collega Sibill nelle Impostazioni'}>{d.stato_sdi === 'da_inviare' ? 'Invia allo SdI' : 'Correggi e rimanda'}</Btn>}
-          {['preventivo', 'proforma'].includes(d.tipo) && <Btn v="primario" icona="documenti" onClick={() => converti('fattura')}>Fattura</Btn>}
+          {staff && !d.offerta && ['preventivo', 'proforma'].includes(d.tipo) && <Btn v="primario" icona="documenti" onClick={() => converti('fattura')}>Fattura</Btn>}
           {d.tipo === 'fattura' && <Btn icona="indietro" onClick={() => converti('nota_credito')}>Nota di credito</Btn>}
-          <Btn icona="copia" onClick={duplica} title="Duplica" />
+          {staff && !d.offerta && <Btn icona="copia" onClick={duplica} title="Duplica" />}
         </div>
       </div>
 
       <div className="grid g-side">
         <div className="card" style={{ overflow: 'hidden' }}>
-          <iframe className="anteprima" style={{ border: 0, borderRadius: 0 }} title="Anteprima del documento" src={`/api/documenti/${d.id}/pdf#toolbar=0&navpanes=0`} />
+          <iframe className="anteprima" style={{ border: 0, borderRadius: 0 }} title="Anteprima del documento" src={`${indirizzo(`/documenti/${d.id}/pdf`)}#toolbar=0&navpanes=0`} />
         </div>
         <div className="col gap-l">
           <Card titolo="Totali" icona="euro">
@@ -259,7 +261,7 @@ function Emesso({ doc: d, onRicarica }) {
             </div>
           </Card>
 
-          {d.tipo === 'preventivo' && (
+          {d.tipo === 'preventivo' && !d.offerta && (
             <Card titolo="Esito del preventivo" icona="trattative">
               <div className="btn-group">{[['emesso', 'In attesa'], ['accettato', 'Accettato'], ['rifiutato', 'Rifiutato']].map(([k, t]) => <button key={k} className={`btn sm ${d.stato === k ? 'on' : ''}`} onClick={() => statoPrev(k)}>{t}</button>)}</div>
             </Card>

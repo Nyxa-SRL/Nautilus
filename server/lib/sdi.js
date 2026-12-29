@@ -46,13 +46,13 @@ function registraEsito(id, s) {
   return true;
 }
 
-const inCorso = new Set();
+const inCorso = db.perAzienda(() => new Set());
 
 /** Manda una fattura emessa allo SdI. `aggiornaDati`: rilegge i dati del cliente (invio a mano dopo una correzione). */
 async function invia(id, { aggiornaDati = false } = {}, fetchImpl) {
   if (!sibill.config().attivo) throw errore(400, 'Sibill è spento: accendilo in Impostazioni → Sibill per inviare le fatture allo SdI');
-  if (inCorso.has(id)) throw errore(409, 'L\'invio di questa fattura è già in corso');
-  inCorso.add(id);
+  if (inCorso().has(id)) throw errore(409, 'L\'invio di questa fattura è già in corso');
+  inCorso().add(id);
   try {
     let d = documenti.carica(id);
     if (!d) throw errore(404, 'Documento non trovato');
@@ -92,7 +92,7 @@ async function invia(id, { aggiornaDati = false } = {}, fetchImpl) {
       db.update('documenti', id, { sdi_errore: String(e.message).slice(0, 1000) });
       throw e;
     }
-  } finally { inCorso.delete(id); }
+  } finally { inCorso().delete(id); }
 }
 
 /** L'invio automatico riguarda questo documento? */
@@ -222,7 +222,7 @@ async function aggiornaStati(fetchImpl) {
   const elenco = db.all(`SELECT id, sibill_id FROM documenti WHERE sibill_id IS NOT NULL AND (stato_sdi IN ('da_inviare','inviato')
     OR (stato_sdi = 'consegnato' AND json_extract(cliente, '$.tipo') = 'pa' AND sdi_inviato_il >= ?)) ORDER BY sdi_inviato_il LIMIT 300`, new Date(Date.now() - 45 * 864e5).toISOString());
   for (const d of elenco) {
-    if (inCorso.has(d.id)) continue;
+    if (inCorso().has(d.id)) continue;
     try {
       esito.controllate++;
       if (registraEsito(d.id, await sibill.documento(d.sibill_id, fetchImpl))) esito.aggiornate++;
@@ -278,12 +278,50 @@ async function segnaPagate(fetchImpl) {
   return esito;
 }
 
+// ── Anagrafiche di chi paga online senza fattura ──
+/**
+ * Chi chiede la fattura arriva su Sibill con la fattura; gli altri privati si creano qui dopo il pagamento, una volta sola.
+ * Si cerca prima per codice fiscale (o P.IVA), per non fare doppioni. Senza codici si cerca per nome solo dopo un invio rimasto
+ * senza risposta: due omonimi restano due persone. Un rifiuto non si ripete finché la scheda del cliente non cambia.
+ */
+async function anagrafiche(fetchImpl) {
+  const c = sibill.config();
+  const esito = { anagrafiche: 0, errori: [] };
+  if (!c.attivo || c.crea_anagrafiche === false || !c.automatico_dal) return esito;
+  const elenco = db.all(`SELECT * FROM clienti c WHERE c.sibill_id IS NULL AND (c.sibill_errore = '' OR c.aggiornato_il > c.sibill_tentato_il)
+    AND EXISTS (SELECT 1 FROM pagamenti_online p WHERE p.cliente_id = c.id AND p.soggetto = 'private' AND p.stato = 'paid' AND p.importo > 0 AND p.fattura_richiesta = 0 AND p.documento_id IS NULL AND p.pagato_il >= ?)
+    ORDER BY c.id LIMIT 50`, c.automatico_dal);
+  const segna = (id, dati) => db.update('clienti', id, dati); // non tocca aggiornato_il: la scheda non è cambiata
+  for (const k of elenco) {
+    const nome = (k.tipo === 'privato' && [k.nome, k.cognome].filter(Boolean).join(' ')) || k.ragione_sociale || k.email;
+    const chiave = k.codice_fiscale ? ['tax_number', k.codice_fiscale] : k.partita_iva ? ['vat_number', k.partita_iva] : k.sibill_tentato_il && !k.sibill_errore ? ['company_name', nome] : null;
+    try {
+      let a = chiave && (await sibill.cercaAnagrafiche(...chiave, fetchImpl))[0];
+      if (!a) {
+        segna(k.id, { sibill_tentato_il: adesso(), sibill_errore: '' });
+        a = await sibill.creaAnagrafica({
+          company_name: nome, identity_type: k.tipo === 'privato' ? 'PERSON' : k.tipo === 'pa' ? 'PA' : 'COMPANY', country: k.nazione || 'IT',
+          tax_number: k.codice_fiscale || null, vat_number: k.partita_iva || null, address: k.indirizzo || null, postal_code: k.cap || null, city: k.comune || null, province_code: k.provincia || null,
+        }, fetchImpl);
+      }
+      segna(k.id, { sibill_id: String(a.id), sibill_errore: '' });
+      esito.anagrafiche++;
+    } catch (e) {
+      if (e.http === 422 || e.http === 400) segna(k.id, { sibill_errore: e.message, sibill_tentato_il: adesso() });
+      esito.errori.push(`Anagrafica di ${nome}: ${e.message}`);
+      if (e.http !== 422 && e.http !== 400) break; // rete, token o permessi: vale per tutti, si riprova al prossimo giro
+    }
+  }
+  return esito;
+}
+
 // ── Il giro completo ──
-let giroInCorso = null;
+const giri = db.perAzienda(() => ({ inCorso: null }));
 /** Tutto in fila; una parte che non riesce non ferma le altre. Due giri insieme diventano uno. */
 function giro(fetchImpl) {
-  if (!giroInCorso) giroInCorso = eseguiGiro(fetchImpl).finally(() => { giroInCorso = null; });
-  return giroInCorso;
+  const g = giri();
+  if (!g.inCorso) g.inCorso = eseguiGiro(fetchImpl).finally(() => { g.inCorso = null; });
+  return g.inCorso;
 }
 async function eseguiGiro(fetchImpl) {
   const c = sibill.config();
@@ -298,6 +336,7 @@ async function eseguiGiro(fetchImpl) {
   await parte('Invio', () => inviaPendenti(fetchImpl));
   await parte('Esiti', () => aggiornaStati(fetchImpl));
   await parte('Incassi', () => segnaPagate(fetchImpl));
+  await parte('Anagrafiche', () => anagrafiche(fetchImpl));
   if (c.scarica_passive !== false) await parte('Fatture dei fornitori', () => scaricaPassive(fetchImpl));
   const err = out.errori.join(' · ').slice(0, 1500);
   if (err && err !== c.ultimo_errore) db.log('sdi', err, 'avviso'); // lo stesso errore a ogni giro si scrive una volta sola
@@ -319,4 +358,4 @@ function daSistemare() {
   };
 }
 
-module.exports = { invia, inviaPendenti, automatica, dopoEmissione, emettiDaNyxa, emettiPrivati, daPagamento, motivoFermo, ferma, aggiornaStati, scaricaPassive, giro, daSistemare, registraEsito };
+module.exports = { invia, inviaPendenti, automatica, dopoEmissione, emettiDaNyxa, emettiPrivati, anagrafiche, daPagamento, motivoFermo, ferma, aggiornaStati, scaricaPassive, giro, daSistemare, registraEsito };

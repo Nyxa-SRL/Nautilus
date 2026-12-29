@@ -120,7 +120,8 @@ function genera(doc) {
     y = fine + 10;
   }
   if (doc.tipo === 'preventivo') {
-    pdf.font('Helvetica').fontSize(9).fillColor(INK).text(`Offerta valida ${conf.validita_preventivo_giorni || 30} giorni dalla data del documento.`, 48, y, { width: W });
+    pdf.font('Helvetica').fontSize(9).fillColor(INK).text(doc.valido_fino ? `Offerta valida fino al ${dataIt(doc.valido_fino)}.` : `Offerta valida ${conf.validita_preventivo_giorni || 30} giorni dalla data del documento.`, 48, y, { width: W });
+    if (doc.preventivo_nyxa_url && doc.stato === 'emesso') pdf.fillColor(ACCENT).text(`Per accettare: ${doc.preventivo_nyxa_url}`, { width: W, link: doc.preventivo_nyxa_url }).fillColor(INK);
     y = pdf.y + 8;
   }
   if (doc.note) { pdf.font('Helvetica').fontSize(9).fillColor(INK).text(doc.note, 48, y, { width: W }); y = pdf.y + 8; }

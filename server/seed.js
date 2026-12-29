@@ -27,7 +27,7 @@ const DEFAULT_SETTINGS = {
   // Il token si salva cifrato. `automatico_dal` si scrive all'accensione: partono da sole solo le fatture da quel momento in poi.
   sibill: {
     attivo: false, ambiente: 'production', token: '', azienda_id: '', azienda_nome: '', azienda_piva: '',
-    invio_automatico: true, emetti_nyxa: true, automatico_dal: null,
+    invio_automatico: true, emetti_nyxa: true, crea_anagrafiche: true, automatico_dal: null,
     scarica_passive: true, passive_dal: null, leggi_conti: false, conti: [], sync_automatico_minuti: 15,
   },
   // Stripe: sola lettura (chiave limitata rk_…). Gli incassi li fa Nyxa, qui si leggono commissioni, rimborsi, contestazioni e accrediti.

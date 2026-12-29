@@ -445,19 +445,44 @@ async function inviaCopia(d) {
 }
 
 /** Sincronizza: aziende → clienti, fatture → bozze. → { aziende:{nuove,aggiornate}, fatture:{importate}, pagate, errori } */
+/**
+ * Su Nyxa i clienti finali di un partner stanno in un'azienda d'appoggio con lo stesso nome (`poolOf`): qui il partner è uno solo.
+ * Se in passato ne era nata una scheda, si unisce a quella del partner con tutto lo storico.
+ */
+function unisciElenchiPartner(tutte) {
+  let n = 0;
+  for (const p of tutte.filter((a) => a.poolOf)) {
+    const doppia = db.get('SELECT id FROM clienti WHERE nyxa_id = ?', String(p.id));
+    if (!doppia) continue;
+    const partner = tutte.find((a) => a.id === p.poolOf);
+    const vera = db.get('SELECT id FROM clienti WHERE nyxa_id = ?', String(p.poolOf));
+    if (vera) clienti.unisci(vera.id, doppia.id);
+    else if (partner) db.update('clienti', doppia.id, { nyxa_id: String(p.poolOf) });
+    else continue;
+    n++;
+  }
+  return n;
+}
+
 async function sincronizza(fetchImpl) {
   const c = config();
   if (!c.attivo) throw errore(400, 'Il connettore Nyxa è spento');
   const esito = { aziende: { lette: 0, nuove: 0, aggiornate: 0 }, fatture: { lette: 0, importate: 0 }, privati: { letti: 0, nuovi: 0, aggiornati: 0, abbonamenti: 0 },
     pagamenti: { letti: 0, nuovi: 0 }, incassate: 0, ticket: { nuovi: 0, aggiornati: 0 }, pagate: 0, dati_fiscali: 0, errori: [] };
-  const aziende = (await chiama('/companies', {}, fetchImpl)).filter((a) => !a.isDemo && !a.poolOf);
+  const vendite = require('./vendite');
+  // Prima i preventivi: un'azienda nata da un preventivo trova già la scheda del cliente e non se ne crea una seconda.
+  try { await vendite.sincronizzaPreventivi(esito, fetchImpl); } catch (e) { esito.errori.push(`Preventivi: ${e.message}`); }
+  const tutte = await chiama('/companies', {}, fetchImpl);
+  const aziende = tutte.filter((a) => !a.isDemo && !a.poolOf);
   esito.aziende.lette = aziende.length;
   if (c.importa_aziende !== false) {
     db.tx(() => {
+      unisciElenchiPartner(tutte);
       for (const a of aziende) {
         const r = clienti.unisciDaFonteEsterna(clienteDaAzienda(a), 'nyxa');
         if (r === 'nuovo') esito.aziende.nuove++; else if (r === 'aggiornato') esito.aziende.aggiornate++;
       }
+      esito.vendite_da_link = vendite.daLink(aziende);
     });
   }
   // Dati fiscali completati qui → Nyxa. Al primo errore ci si ferma (permesso che manca, Nyxa non aggiornata): si riprova al giro dopo.
@@ -518,6 +543,7 @@ async function sincronizza(fetchImpl) {
       }
     }
   }
+  vendite.agganciaFatture();
   // Ogni parte va avanti anche se un'altra non riesce (per esempio un permesso che manca al token).
   const parte = async (nome, fn) => { try { await fn(); } catch (e) { esito.errori.push(`${nome}: ${e.message}`); } };
   if (c.importa_privati !== false) await parte('Privati', () => sincronizzaPrivati(c, esito, fetchImpl));
@@ -526,8 +552,13 @@ async function sincronizza(fetchImpl) {
   if (c.importa_ticket !== false) await parte('Assistenza', async () => { esito.ticket = await require('./assistenza').daNyxa(fetchImpl); });
   // Fatture complete: si emettono e partono per lo SdI (dopo i pagamenti, così chi ha già pagato risulta a posto).
   if (require('./sibill').config().attivo) await parte('SdI', async () => { esito.sdi = await require('./sdi').giro(fetchImpl); });
+  await parte('Provvigioni dei Rivenditori', async () => {
+    // Nyxa non ancora aggiornata (manca la rotta): si salta, il resto va avanti.
+    try { const rv = require('./rivenditori'); rv.allinea(await rv.leggi(fetchImpl)); } catch (e) { if (!/non ha ancora le API/.test(e.message)) throw e; }
+  });
   await parte('Pagamenti verso Nyxa', async () => { const r = await segnaPagate(fetchImpl); esito.pagate = r.pagate; esito.errori.push(...r.errori); });
   await parte('Fatture ai clienti', async () => { const r = await mandaFatture(); esito.mandate = r.mandate; esito.errori.push(...r.errori); });
+  require('./prove').daDocumenti();
   db.setSetting('nyxa', { ...db.getSetting('nyxa', {}), ultimo_sync: new Date().toISOString() });
   db.log('nyxa', `Sincronizzazione: ${esito.aziende.nuove + esito.privati.nuovi} clienti nuovi, ${esito.aziende.aggiornate + esito.privati.aggiornati} aggiornati, ${esito.fatture.importate} fatture importate, ${esito.pagamenti.nuovi} pagamenti, ${esito.incassate} fatture incassate, ${esito.ticket.nuovi} ticket nuovi${esito.errori.length ? `, ${esito.errori.length} errori` : ''}`, esito.errori.length ? 'avviso' : 'info');
   return esito;

@@ -67,7 +67,7 @@ const ROTTE = [
   ['POST', '/private-users/:id/unsuspend', 'admin', [], 'Abbonato privato riattivato'],
   ['POST', '/private-users/:id/scan', 'ufficio', [], 'Controllo dark web di un privato'],
   ['POST', '/private-users/:id/breaches/:bid/notify', 'ufficio', [], 'Avviso dark web a un privato'],
-  // Codici promo e rivenditori (le eliminazioni restano su Nyxa)
+  // Codici promo e rivenditori (le eliminazioni restano su Nyxa; i pagamenti ai rivenditori sono in lib/rivenditori.js)
   ['GET', '/promo-codes', 'ufficio'],
   ['GET', '/promo-codes/:id', 'ufficio'],
   ['POST', '/promo-codes/preview', 'ufficio', ['format']],
@@ -80,8 +80,8 @@ const ROTTE = [
   }, 'Codici promo attivati o disattivati'],
   ['GET', '/resellers', 'ufficio'],
   ['GET', '/resellers/:id/summary', 'ufficio'],
-  ['POST', '/resellers', 'admin', ['name', 'code', 'commissionPercent', 'contactEmail'], 'Rivenditore creato'],
-  ['PUT', '/resellers/:id', 'admin', ['name', 'commissionPercent', 'contactEmail', 'active'], 'Rivenditore modificato'],
+  ['POST', '/resellers', 'admin', ['name', 'code', 'contactEmail'], 'Rivenditore creato'],
+  ['PUT', '/resellers/:id', 'admin', ['name', 'contactEmail', 'notes'], 'Rivenditore modificato'],
   // Salute della piattaforma
   ['GET', '/global-stats', 'ufficio'],
   ['GET', '/metrics/summary', 'ufficio'],

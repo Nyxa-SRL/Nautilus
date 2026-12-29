@@ -132,10 +132,11 @@ function ricalcola(id) {
   db.update('stripe_accrediti', id, { ...t, altro: r2(a.importo - (t.incassato - t.commissioni - t.rimborsi - t.contestazioni)) });
 }
 
-let inCorso = null;
+const giri = db.perAzienda(() => ({ inCorso: null }));
 function sincronizza(fetchImpl) {
-  if (!inCorso) inCorso = esegui(fetchImpl).finally(() => { inCorso = null; });
-  return inCorso;
+  const g = giri();
+  if (!g.inCorso) g.inCorso = esegui(fetchImpl).finally(() => { g.inCorso = null; });
+  return g.inCorso;
 }
 async function esegui(fetchImpl) {
   const c = config();

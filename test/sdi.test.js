@@ -13,7 +13,7 @@ const clienti = require('../server/lib/clienti');
 const fatturapa = require('../server/lib/fatturapa');
 
 const TOKEN = 'sib_prova';
-const su = { flows: {}, docs: [], richieste: [], post: 0, dopoPost: null, n: 0, xml: {}, rispondi: null };
+const su = { anagrafiche: [], perdi: false, flows: {}, docs: [], richieste: [], post: 0, dopoPost: null, n: 0, xml: {}, rispondi: null };
 const json = (status, body, headers) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 const campo = (xml, t) => (new RegExp(`<${t}>([^<]*)</${t}>`).exec(xml) || [])[1];
 
@@ -49,6 +49,11 @@ async function finto(url, opt = {}) {
     if (i < 0) return json(404, { errors: [{ code: 'not_found' }] });
     if (metodo === 'DELETE') { assert.ok(['DRAFT', 'DISCARDED', 'REFUSED'].includes(su.docs[i].status)); su.docs.splice(i, 1); return json(204, null); }
     return json(200, { data: su.docs[i] });
+  }
+  if (p === '/companies/az/counterparts') {
+    if (metodo === 'POST') { const a = { id: `cp${su.anagrafiche.length + 1}`, ...JSON.parse(opt.body) }; su.anagrafiche.push(a); return su.perdi ? json(503, {}) : json(200, { data: a }); }
+    const [k, v] = [...u.searchParams].find(([x]) => x.startsWith('filter['));
+    return json(200, { data: su.anagrafiche.filter((a) => a[/\[(\w+)__eq\]/.exec(k)[1]] === v), page: { cursor: null } });
   }
   if (p === '/companies/az/documents') {
     const f = (k) => u.searchParams.get(`filter[${k}]`);
@@ -244,6 +249,34 @@ test('fatture dei fornitori: una volta sola, e il token non esce da Sibill', asy
   assert.ok(!JSON.stringify(file[0].headers).includes(TOKEN));
 });
 
+test('chi paga online senza fattura: anagrafica su Sibill, una volta sola', async () => {
+  su.anagrafiche = [{ id: 'gia', tax_number: 'VRDLGU80A01F205T' }];
+  const privato = (extra) => clienti.crea({ tipo: 'privato', nome: 'Ada', cognome: 'Neri', ignora_doppioni: true, ...extra }).cliente;
+  const paga = (c, extra = {}) => db.insert('pagamenti_online', { nyxa_id: `an${++nInv}`, cliente_id: c.id, soggetto: 'private', importo: 4.5, stato: 'paid', pagato_il: domani(), ...extra });
+  const id = (c) => db.get('SELECT sibill_id AS s, sibill_errore AS e FROM clienti WHERE id = ?', c.id);
+  const con = privato({ codice_fiscale: 'RSSMRA85T10A562S', indirizzo: 'Via Po 1', cap: '10100', comune: 'Torino', provincia: 'TO' }), presente = privato({ codice_fiscale: 'VRDLGU80A01F205T' }), senza = privato({}), vecchia = privato({}), chiede = privato({}), rimborsato = privato({});
+  paga(con); paga(con); paga(presente); paga(senza); paga(vecchia, { pagato_il: '2020-01-01' }); paga(chiede, { fattura_richiesta: 1 }); paga(rimborsato, { stato: 'refunded' });
+  su.perdi = true; // la prima risposta si perde: l'anagrafica c'è, ma Nautilus non lo sa
+  assert.strictEqual((await sdi.anagrafiche(finto)).errori.length, 1);
+  su.perdi = false;
+  assert.deepStrictEqual((await sdi.anagrafiche(finto)).errori, []);
+  await sdi.anagrafiche(finto);
+  assert.deepStrictEqual([id(con).s, id(presente).s, id(senza).s], ['cp2', 'gia', 'cp3']);
+  for (const c of [vecchia, chiede, rimborsato]) assert.strictEqual(id(c).s, null);
+  const a = su.anagrafiche.find((x) => x.id === 'cp2');
+  assert.deepStrictEqual([a.company_name, a.identity_type, a.country, a.tax_number, a.city], ['Ada Neri', 'PERSON', 'IT', 'RSSMRA85T10A562S', 'Torino']);
+  // Rifiutata: non si insiste finché la scheda non cambia
+  const no = privato({}); paga(no);
+  let volte = 0;
+  su.rispondi = (m, p) => (m === 'POST' && /counterparts/.test(p) ? (volte++, json(422, { errors: [{ detail: 'country' }] })) : null);
+  await sdi.anagrafiche(finto); await sdi.anagrafiche(finto);
+  assert.strictEqual(volte, 1); assert.match(id(no).e, /country/);
+  db.update('clienti', no.id, { aggiornato_il: domani() });
+  su.rispondi = null;
+  await sdi.anagrafiche(finto);
+  assert.ok(id(no).s && !id(no).e);
+});
+
 test('troppe richieste: si aspetta e si riprova; token sbagliato: errore chiaro', async () => {
   let volte = 0;
   su.rispondi = (m, p) => (p === '/companies' && volte++ === 0 ? json(429, {}, { 'retry-after': '0' }) : null);
@@ -256,7 +289,7 @@ test('troppe richieste: si aspetta e si riprova; token sbagliato: errore chiaro'
 test('database di prima: niente si perde e le fatture già passate non ripartono', () => {
   const file = path.join(dir, 'vecchio.db');
   const sorgente = fs.readFileSync(path.join(__dirname, '../server/db.js'), 'utf8');
-  const migrazioni = new Function(`${sorgente.slice(sorgente.indexOf('const MIGRATIONS'), sorgente.indexOf('let db;'))}; return MIGRATIONS;`)();
+  const migrazioni = new Function(`${sorgente.slice(sorgente.indexOf('const MIGRATIONS'), sorgente.indexOf('const PRINCIPALE'))}; return MIGRATIONS;`)();
   const v = new DatabaseSync(file);
   for (const m of migrazioni.slice(0, 4)) v.exec(m);
   v.exec(`INSERT INTO clienti (id, ragione_sociale, easyfatt_codice) VALUES (1, 'Rossi', 'E9');

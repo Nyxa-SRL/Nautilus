@@ -15,7 +15,7 @@ const config = () => { const c = db.getSetting('sibill', {}); return { ...c, tok
 const pubblica = () => { const c = db.getSetting('sibill', {}); return { ...c, token: undefined, token_impostato: !!c.token }; };
 const aggiorna = (patch) => db.setSetting('sibill', { ...db.getSetting('sibill', {}), ...patch });
 
-const CAMPI = ['attivo', 'ambiente', 'invio_automatico', 'emetti_nyxa', 'scarica_passive', 'passive_dal', 'leggi_conti', 'sync_automatico_minuti'];
+const CAMPI = ['attivo', 'ambiente', 'invio_automatico', 'emetti_nyxa', 'crea_anagrafiche', 'scarica_passive', 'passive_dal', 'leggi_conti', 'sync_automatico_minuti'];
 function salvaConfig(input = {}) {
   const att = db.getSetting('sibill', {});
   const next = { ...att };
@@ -30,6 +30,7 @@ function salvaConfig(input = {}) {
   for (const k of ['automatico_dal', 'passive_dal']) {
     if (input[k] && !/^\d{4}-\d{2}-\d{2}/.test(input[k])) throw errore(400, 'Data non valida');
   }
+  if (String(next.azienda_id || '') !== String(att.azienda_id || '')) db.run("UPDATE clienti SET sibill_id = NULL, sibill_errore = '', sibill_tentato_il = NULL WHERE sibill_id IS NOT NULL OR sibill_tentato_il IS NOT NULL"); // altra azienda, altre anagrafiche
   // All'accensione il lavoro automatico riparte da adesso: le fatture di prima (magari già mandate con un altro
   // programma) non partono da sole, si inviano una per una dalla loro pagina.
   const acceso = next.attivo && (!att.attivo || !att.automatico_dal);
@@ -125,6 +126,15 @@ const cercaEmessi = async (numero, anno, fetchImpl) => elenca(await su('/documen
 const ricevuti = async (dal, fetchImpl) => elenca(await su('/documents', fetchImpl), { 'filter[direction__eq]': 'RECEIVED', 'filter[creation_date__gte]': dal, sort: 'creation_date' }, fetchImpl);
 const eliminaDocumento = async (id, fetchImpl) => chiama(await su(`/documents/${encodeURIComponent(id)}`, fetchImpl), { method: 'DELETE' }, fetchImpl);
 
+// ── Anagrafiche ──
+/** Anagrafiche con un certo valore esatto: campo `tax_number`, `vat_number` o `company_name`. */
+const cercaAnagrafiche = async (campo, valore, fetchImpl) => elenca(await su('/counterparts', fetchImpl), { [`filter[${campo}__eq]`]: valore }, fetchImpl);
+async function creaAnagrafica(dati, fetchImpl) {
+  const r = await chiama(await su('/counterparts', fetchImpl), { method: 'POST', corpo: JSON.stringify(dati) }, fetchImpl);
+  if (!r?.data?.id) throw errore(502, 'Sibill non ha confermato l\'anagrafica');
+  return r.data;
+}
+
 /** Segna pagate le scadenze della fattura su Sibill. → false se Sibill non le ha ancora create. */
 async function segnaPagata(id, { data, metodo }, fetchImpl) {
   const base = await su(`/documents/${encodeURIComponent(id)}/flows`, fetchImpl);
@@ -190,4 +200,18 @@ async function entrate(da, fetchImpl) {
   return out.sort((a, b) => a.data.localeCompare(b.data));
 }
 
-module.exports = { BASI, config, pubblica, salvaConfig, aggiorna, chiama, elenca, aziende, azienda, prova, documento, cercaEmessi, ricevuti, eliminaDocumento, segnaPagata, emettiFattura, xmlFattura, conti, entrate };
+/** Uscite dei conti scelti (importo negativo per Sibill, qui positivo): servono a riconoscere i pagamenti ai Rivenditori. */
+async function uscite(da, fetchImpl) {
+  const out = [];
+  for (const conto of config().conti || []) {
+    for (const t of await elenca(await su('/transactions', fetchImpl), { 'filter[account_id__eq]': conto.id, 'filter[status__eq]': 'BOOKED', 'filter[date__gte]': da, sort: 'date' }, fetchImpl)) {
+      const importo = Math.round(Number(t.amount?.amount) * 100) / 100;
+      if (!(importo < 0) || (t.status && t.status !== 'BOOKED') || (t.account_id && t.account_id !== conto.id)) continue;
+      out.push({ esterno_id: String(t.id), data: String(t.booking_date_time || t.date || t.value_date_time || t.created_at).slice(0, 10), importo: -importo, valuta: t.amount.currency || 'EUR',
+        causale: [t.description, t.clean_description].filter(Boolean).join(' ').trim() });
+    }
+  }
+  return out;
+}
+
+module.exports = { BASI, config, pubblica, salvaConfig, aggiorna, chiama, elenca, aziende, azienda, prova, documento, cercaEmessi, ricevuti, eliminaDocumento, cercaAnagrafiche, creaAnagrafica, segnaPagata, emettiFattura, xmlFattura, conti, entrate, uscite };

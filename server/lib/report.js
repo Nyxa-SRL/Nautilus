@@ -53,7 +53,7 @@ function cruscotto(utente) {
   const nyxa = db.getSetting('nyxa', {});
   const abbonamenti = require('./cassa').kpiAbbonamenti();
   const daSollecitare = require('./solleciti').daSollecitare();
-  return { ...out, fatturato: fatt, incassi, sdi, pipeline, andamento, ricevute_da_registrare: ricevuteNuove, notifiche_da_abbinare: notificheLibere,
+  return { ...out, fatturato: fatt, incassi, sdi, pipeline, andamento, ricevute_da_registrare: ricevuteNuove, rivenditori: db.getSetting('rivenditori', {}), notifiche_da_abbinare: notificheLibere,
     online: { ...online, ultimi_clienti: nuoviClienti, nyxa_attivo: !!nyxa.attivo, nyxa_ultimo_sync: nyxa.ultimo_sync || null },
     abbonamenti, assistenza: require('./assistenza').contatori(utente),
     solleciti: { fatture: daSollecitare.fatture.length, abbonamenti: daSollecitare.abbonamenti.length, totale: daSollecitare.totale },

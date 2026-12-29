@@ -50,6 +50,9 @@ export default function Cruscotto() {
 
       <div className="grid g4 mb">{kpi.slice(0, 4)}</div>
 
+      {staff && c.rivenditori?.da_pagare > 0 && (
+        <div className="card card-pad mb row-wrap"><b className="row"><Icona n="banca" s={17} />Provvigioni dei Rivenditori</b><span className="grow muted">{c.rivenditori.da_pagare} {c.rivenditori.da_pagare === 1 ? 'bonifico' : 'bonifici'} da fare, {euro(c.rivenditori.importo)}</span><a className="btn sm" href="#/piattaforma/rivenditori">Apri</a></div>
+      )}
       {staff && (c.sdi.length > 0 || c.sdi_ferme > 0 || c.ricevute_da_registrare > 0 || c.notifiche_da_abbinare > 0) && (
         <div className="card card-pad mb row-wrap" style={{ gap: 18 }}>
           <b className="row"><Icona n="ricevute" s={17} />Fatturazione elettronica</b>
