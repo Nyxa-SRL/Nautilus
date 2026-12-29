@@ -1,19 +1,16 @@
 // Documenti di vendita: preventivi, proforma, fatture e note di credito.
 // Ciclo di vita: bozza (modificabile, senza numero) → emesso (numerato, dati del cliente congelati, scadenze create).
 // Una fattura emessa non si modifica: si corregge con una nota di credito (come vuole la normativa).
-const fs = require('fs');
-const path = require('path');
 const db = require('../db');
 const { calcolaTotali, serveBollo, calcolaRate, isoDate, IMPORTO_BOLLO, r2, num } = require('./importi');
 const { datiFatturazioneMancanti, nomeCliente } = require('./validazione');
 const fatturapa = require('./fatturapa');
-const easyfatt = require('./easyfatt');
 
 const errore = (status, msg) => Object.assign(new Error(msg), { status });
 const TIPI = ['preventivo', 'proforma', 'fattura', 'nota_credito'];
 const ELETTRONICI = ['fattura', 'nota_credito'];
-const CAMPI = ['tipo', 'data', 'cliente_id', 'causale', 'note', 'note_interne', 'condizione_pagamento_id', 'modalita_pagamento', 'split_payment', 'trattativa_id', 'appuntamento_id', 'documento_origine_id', 'sezionale'];
-const CAMPI_CLIENTE = ['id', 'tipo', 'ragione_sociale', 'nome', 'cognome', 'partita_iva', 'codice_fiscale', 'codice_destinatario', 'pec', 'indirizzo', 'cap', 'comune', 'provincia', 'nazione', 'email', 'telefono', 'cellulare', 'easyfatt_codice'];
+const CAMPI = ['tipo', 'data', 'cliente_id', 'causale', 'note', 'note_interne', 'condizione_pagamento_id', 'modalita_pagamento', 'split_payment', 'trattativa_id', 'appuntamento_id', 'documento_origine_id', 'sezionale', 'valido_fino'];
+const CAMPI_CLIENTE = ['id', 'tipo', 'ragione_sociale', 'nome', 'cognome', 'partita_iva', 'codice_fiscale', 'codice_destinatario', 'pec', 'indirizzo', 'cap', 'comune', 'provincia', 'nazione', 'email', 'telefono', 'cellulare'];
 
 const sezionalePredefinito = (tipo) => {
   const conf = db.getSetting('documenti', {});
@@ -25,6 +22,7 @@ function carica(id) {
   if (!d) return null;
   d.cliente = JSON.parse(d.cliente || '{}');
   d.nyxa_ref = d.nyxa_ref ? JSON.parse(d.nyxa_ref) : null;
+  d.offerta = d.offerta ? JSON.parse(d.offerta) : null;
   d.righe = db.all('SELECT * FROM documento_righe WHERE documento_id = ? ORDER BY ordine, id', id);
   d.scadenze = db.all('SELECT * FROM scadenze WHERE documento_id = ? ORDER BY data', id);
   d.notifiche = db.all('SELECT * FROM notifiche_sdi WHERE documento_id = ? ORDER BY ricevuta_il', id);
@@ -68,8 +66,8 @@ function crea(input, utenteId = null) {
       data: input.data || isoDate(new Date()), sezionale: input.sezionale ?? sezionalePredefinito(input.tipo),
       cliente: JSON.stringify(copiaCliente(input.cliente_id)), split_payment: input.split_payment ? 1 : 0,
       stato_sdi: ELETTRONICI.includes(input.tipo) ? 'da_inviare' : 'non_applicabile', creato_da: utenteId,
-      nyxa_ref: input.nyxa_ref ? JSON.stringify(input.nyxa_ref) : undefined,
-    }, [...CAMPI, 'cliente', 'stato_sdi', 'creato_da', 'nyxa_ref']);
+      nyxa_ref: input.nyxa_ref ? JSON.stringify(input.nyxa_ref) : undefined, nyxa_emessa_il: input.nyxa_emessa_il || undefined,
+    }, [...CAMPI, 'cliente', 'stato_sdi', 'creato_da', 'nyxa_ref', 'nyxa_emessa_il']);
     salvaRigheETotali(id, normalizzaRighe(input.righe), { ...input, tipo: input.tipo });
     return carica(id);
   });
@@ -83,6 +81,8 @@ function modifica(id, input) {
     const ammessi = d.tipo === 'preventivo' ? ['stato', 'note_interne'] : ['note_interne'];
     const patch = Object.fromEntries(Object.entries(input).filter(([k]) => ammessi.includes(k)));
     if (patch.stato && !['emesso', 'accettato', 'rifiutato'].includes(patch.stato)) throw errore(400, 'Stato non valido');
+    // Le offerte NYXA diventano un contratto solo quando il cliente le accetta online: segnarle qui non attiverebbe nulla.
+    if (patch.stato === 'accettato' && d.offerta) throw errore(409, 'Questa offerta si accetta su Nyxa, dal link mandato al cliente');
     db.update('documenti', id, { ...patch, aggiornato_il: new Date().toISOString() });
     return carica(id);
   }
@@ -91,7 +91,8 @@ function modifica(id, input) {
     if (input.cliente_id !== undefined) patch.cliente = JSON.stringify(copiaCliente(input.cliente_id));
     db.update('documenti', id, patch, [...CAMPI, 'cliente']);
     const nuovo = { ...d, ...patch };
-    salvaRigheETotali(id, input.righe ? normalizzaRighe(input.righe) : d.righe, nuovo);
+    // Prezzo e righe di un'offerta NYXA vengono dal listino di Nyxa: per cambiarli si fa un preventivo nuovo.
+    salvaRigheETotali(id, input.righe && !d.offerta ? normalizzaRighe(input.righe) : d.righe, nuovo);
     return carica(id);
   });
 }
@@ -122,12 +123,12 @@ function emetti(id) {
     }
     const anno = Number(d.data.slice(0, 4));
     const numero = prossimoNumero(d.tipo, d.sezionale, anno);
-    db.update('documenti', id, { stato: 'emesso', anno, numero, cliente: JSON.stringify(cliente), aggiornato_il: new Date().toISOString() });
+    db.update('documenti', id, { stato: 'emesso', anno, numero, cliente: JSON.stringify(cliente), emesso_il: new Date().toISOString(), automatico_motivo: '', aggiornato_il: new Date().toISOString() });
     creaScadenze(id);
     if (d.tipo === 'fattura' || d.tipo === 'nota_credito') {
       db.run("UPDATE clienti SET stato = 'cliente', aggiornato_il = datetime('now') WHERE id = ? AND stato IN ('lead','prospect')", d.cliente_id);
     }
-    db.insert('attivita', { cliente_id: d.cliente_id, tipo: 'sistema', testo: `Emesso ${etichetta(d.tipo)} n. ${numero}${d.sezionale ? '/' + d.sezionale : ''} — ${d.totale.toFixed(2)} €` });
+    db.insert('attivita', { cliente_id: d.cliente_id, trattativa_id: d.trattativa_id || null, tipo: 'sistema', testo: `Emesso ${etichetta(d.tipo)} n. ${numero}${d.sezionale ? '/' + d.sezionale : ''} — ${d.totale.toFixed(2)} €` });
     return carica(id);
   });
 }
@@ -137,7 +138,8 @@ function creaScadenze(id) {
   db.run('DELETE FROM scadenze WHERE documento_id = ? AND pagato_il IS NULL', id);
   if (d.tipo !== 'fattura' || !(d.da_pagare > 0)) return [];
   const cond = d.condizione_pagamento_id ? db.get('SELECT * FROM condizioni_pagamento WHERE id = ?', d.condizione_pagamento_id) : null;
-  const rate = calcolaRate(d.data, d.da_pagare, cond ? JSON.parse(cond.rate) : null);
+  // Senza condizioni scelte, una fattura di Nyxa scade quando dice Nyxa (30 giorni per il primo bonifico).
+  const rate = !cond && d.nyxa_scade_il > d.data ? [{ data: d.nyxa_scade_il, importo: d.da_pagare }] : calcolaRate(d.data, d.da_pagare, cond ? JSON.parse(cond.rate) : null);
   for (const r of rate) db.insert('scadenze', { direzione: 'entrata', documento_id: id, data: r.data, importo: r.importo, modalita: d.modalita_pagamento || cond?.modalita || 'MP05' });
   return rate;
 }
@@ -149,6 +151,7 @@ function converti(id, verso, utenteId) {
   const d = carica(id);
   if (!d) throw errore(404, 'Documento non trovato');
   if (verso === 'fattura' && !['preventivo', 'proforma'].includes(d.tipo)) throw errore(400, 'Si fattura solo da un preventivo o una proforma');
+  if (d.offerta) throw errore(409, 'La fattura di un\'offerta NYXA nasce su Nyxa quando il cliente accetta, e arriva qui da sola');
   if (verso === 'nota_credito' && (d.tipo !== 'fattura' || d.stato === 'bozza')) throw errore(400, 'La nota di credito si fa da una fattura emessa');
   const nuovo = crea({
     tipo: verso, cliente_id: d.cliente_id, causale: verso === 'nota_credito' ? `Storno fattura n. ${d.numero_completo} del ${d.data}` : d.causale,
@@ -163,7 +166,31 @@ function elimina(id) {
   const d = db.get('SELECT stato FROM documenti WHERE id = ?', id);
   if (!d) throw errore(404, 'Documento non trovato');
   if (d.stato !== 'bozza') throw errore(409, 'Un documento emesso non si elimina: per una fattura fai una nota di credito');
+  // Eliminata a mano: non si rifà da sola al giro dopo (resta «Fai la fattura»).
+  db.run('UPDATE pagamenti_online SET fattura_richiesta = 0 WHERE documento_id = ?', id);
   db.run('DELETE FROM documenti WHERE id = ?', id);
+}
+
+/**
+ * Rinfresca la copia dei dati del cliente su una fattura che lo SdI non ha (mai inviata o scartata): serve a correggere
+ * P.IVA, codice destinatario o indirizzo e rimandarla con lo stesso numero e la stessa data.
+ */
+function aggiornaCliente(id) {
+  const d = carica(id);
+  if (!d?.cliente_id || d.stato !== 'emesso' || !['da_inviare', 'scartato', 'rifiutato'].includes(d.stato_sdi)) return d;
+  const cliente = copiaCliente(d.cliente_id);
+  const mancanti = datiFatturazioneMancanti(cliente);
+  if (mancanti.length) throw errore(400, `Al cliente mancano: ${mancanti.join(', ')}`);
+  db.update('documenti', id, { cliente: JSON.stringify(cliente) });
+  return carica(id);
+}
+
+/** I dati fiscali del cliente sono cambiati da quando la fattura è stata emessa (e ora sono completi)? */
+function clienteCorretto(id) {
+  const d = carica(id);
+  if (!d?.cliente_id) return false;
+  const ora = copiaCliente(d.cliente_id);
+  return !datiFatturazioneMancanti(ora).length && CAMPI_CLIENTE.some((k) => !['id', 'email', 'telefono', 'cellulare'].includes(k) && String(ora[k] ?? '') !== String(d.cliente[k] ?? ''));
 }
 
 // ── Fattura elettronica ─────────────────────────────────────────────────────────
@@ -184,49 +211,17 @@ function xmlFatturaPA(id) {
       progressivo, trasmittente: sdi.trasmittente_cf, rate: d.scadenze.map((s) => ({ data: s.data, importo: s.importo })),
       documentoOrigine: origine && origine.tipo === 'fattura' ? origine : null,
     });
-    db.update('documenti', id, { sdi_progressivo: progressivo, sdi_nome_file: out.nomeFile });
+    db.update('documenti', id, { sdi_progressivo: progressivo, sdi_nome_file: d.sibill_id ? undefined : out.nomeFile });
     return out;
   });
-}
-
-// ── Easyfatt ─────────────────────────────────────────────────────────────────────
-/** Scrive un Easyfatt-XML con i documenti indicati (emessi) nella cartella di scambio. → { nomeFile, percorso, xml, documenti } */
-function esportaEasyfatt(ids, { scrivi = true } = {}) {
-  const docs = ids.map(carica).filter(Boolean);
-  if (!docs.length) throw errore(400, 'Nessun documento da esportare');
-  const bozze = docs.filter((d) => d.stato === 'bozza');
-  if (bozze.length) throw errore(409, 'Emetti i documenti prima di passarli a Easyfatt');
-  const conf = db.getSetting('easyfatt', {});
-  const azienda = db.getSetting('azienda', {});
-  const rate = {}; const nomePagamento = {};
-  for (const d of docs) {
-    rate[d.id] = d.scadenze.map((s) => ({ data: s.data, importo: s.importo, pagato: !!s.pagato_il }));
-    if (d.condizione_pagamento_id) nomePagamento[d.id] = db.get('SELECT nome FROM condizioni_pagamento WHERE id = ?', d.condizione_pagamento_id)?.nome;
-  }
-  const xml = easyfatt.esportaDocumenti(docs, azienda, { rate, nomePagamento, iban: azienda.iban, codiceDaNautilus: conf.codice_cliente_da_nautilus });
-  const nomeFile = easyfatt.nomeFileExport(docs.length === 1 ? `${docs[0].tipo}-${docs[0].numero_completo}` : `${docs.length}-documenti`);
-  let percorso = null;
-  if (scrivi && conf.cartella_scambio) {
-    fs.mkdirSync(conf.cartella_scambio, { recursive: true });
-    percorso = path.join(conf.cartella_scambio, nomeFile);
-    fs.writeFileSync(percorso, xml, 'utf8');
-  }
-  const ora = new Date().toISOString();
-  db.tx(() => {
-    for (const d of docs) {
-      db.update('documenti', d.id, { easyfatt_esportato_il: ora, stato_sdi: ELETTRONICI.includes(d.tipo) && d.stato_sdi === 'da_inviare' ? 'esportato' : d.stato_sdi });
-      if (d.cliente_id && conf.codice_cliente_da_nautilus !== false) db.run("UPDATE clienti SET easyfatt_codice = ? WHERE id = ? AND easyfatt_codice = ''", [easyfatt.codiceCliente({ id: d.cliente_id }), d.cliente_id]);
-    }
-  });
-  db.log('easyfatt', `Esportati ${docs.length} documenti${percorso ? ' in ' + percorso : ''}`);
-  return { nomeFile, percorso, xml, documenti: docs.length };
 }
 
 const STATI_SDI = ['da_inviare', 'esportato', 'inviato', 'consegnato', 'mancata_consegna', 'scartato', 'accettato', 'rifiutato', 'decorrenza_termini'];
 function impostaStatoSdi(id, stato, identificativo) {
   if (!STATI_SDI.includes(stato)) throw errore(400, 'Stato SdI non valido');
-  db.update('documenti', id, { stato_sdi: stato, sdi_identificativo: identificativo || undefined, aggiornato_il: new Date().toISOString() });
+  // Lo stato messo a mano chiude anche un invio rimasto senza risposta: da qui in poi decide chi l'ha cambiato.
+  db.update('documenti', id, { stato_sdi: stato, sdi_errore: '', sdi_invio_iniziato_il: null, sdi_identificativo: identificativo || undefined, aggiornato_il: new Date().toISOString() });
   return carica(id);
 }
 
-module.exports = { carica, crea, modifica, emetti, converti, elimina, creaScadenze, xmlFatturaPA, esportaEasyfatt, impostaStatoSdi, etichetta, TIPI, STATI_SDI, r2 };
+module.exports = { carica, crea, modifica, emetti, converti, elimina, creaScadenze, xmlFatturaPA, aggiornaCliente, clienteCorretto, impostaStatoSdi, etichetta, TIPI, STATI_SDI, r2 };

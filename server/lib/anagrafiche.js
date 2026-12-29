@@ -46,6 +46,7 @@ const PROBABILITA = { nuova: 10, contattato: 25, proposta: 50, negoziazione: 75,
 function pulisci(tabella, input) {
   const t = TABELLE[tabella];
   let d = Object.fromEntries(t.campi.filter((k) => input[k] !== undefined).map((k) => [k, input[k] === '' && /_id$/.test(k) ? null : input[k]]));
+  if (tabella === 'trattative' && d.fase !== undefined && !(d.fase in PROBABILITA)) throw errore(400, 'Fase non valida');
   if (t.prima) d = t.prima(d);
   return d;
 }
@@ -67,7 +68,7 @@ function modifica(tabella, id, input) {
   if (tabella === 'trattative') {
     if (d.fase && d.fase !== att.fase && input.probabilita === undefined) d.probabilita = PROBABILITA[d.fase];
     d.aggiornato_il = new Date().toISOString();
-    if (d.fase && d.fase !== att.fase) db.insert('attivita', { cliente_id: att.cliente_id, tipo: 'sistema', testo: `Trattativa «${att.titolo}»: ${att.fase} → ${d.fase}` });
+    if (d.fase && d.fase !== att.fase) db.insert('attivita', { cliente_id: att.cliente_id, trattativa_id: att.id, tipo: 'sistema', testo: `Trattativa «${att.titolo}»: ${att.fase} → ${d.fase}` });
   }
   t.check({ ...att, ...d }, id);
   db.update(tabella, id, d);

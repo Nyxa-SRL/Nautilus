@@ -2,7 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Icona, { Marchio } from './icone.jsx';
 import { AppCtx, Conferme, Caricamento, vai } from './ui.jsx';
-import { get, post } from './api.js';
+import { get, post, scegliAzienda } from './api.js';
 import { iniziali, RUOLI, euro } from './formato.js';
 import Accesso from './pages/Accesso.jsx';
 import Cruscotto from './pages/Cruscotto.jsx';
@@ -11,6 +11,9 @@ import SchedaCliente from './pages/SchedaCliente.jsx';
 import Agenda from './pages/Agenda.jsx';
 import Followup from './pages/Followup.jsx';
 import Trattative from './pages/Trattative.jsx';
+import Trattativa from './pages/Trattativa.jsx';
+import Vendite from './pages/Vendite.jsx';
+import Gruppo from './pages/Gruppo.jsx';
 import Documenti from './pages/Documenti.jsx';
 import EditorDocumento from './pages/EditorDocumento.jsx';
 import Ricezione from './pages/Ricezione.jsx';
@@ -22,6 +25,7 @@ import Abbonamenti from './pages/Abbonamenti.jsx';
 import Cassa from './pages/Cassa.jsx';
 import Solleciti from './pages/Solleciti.jsx';
 import Banca from './pages/Banca.jsx';
+import Stripe from './pages/Stripe.jsx';
 import Assistenza from './pages/Assistenza.jsx';
 import Mailing from './pages/Mailing.jsx';
 import Piattaforma from './pages/Piattaforma.jsx';
@@ -29,16 +33,16 @@ import Piattaforma from './pages/Piattaforma.jsx';
 const NAV = [
   ['Lavoro', [
     ['/', 'Cruscotto', 'cruscotto'], ['/clienti', 'Clienti', 'clienti'], ['/agenda', 'Agenda', 'agenda', null, null, 'diretta'],
-    ['/followup', 'Richiami', 'telefono', 'followup', null, 'diretta'], ['/trattative', 'Trattative', 'trattative', null, null, 'trattative'],
+    ['/followup', 'Richiami', 'telefono', 'followup', null, 'diretta'], ['/trattative', 'Trattative', 'trattative', null, null, 'trattative'], ['/vendite', 'Vendite', 'stella', null, null, 'trattative'],
     ['/abbonamenti', 'Abbonamenti', 'ripeti', null, 'ufficio', 'online'], ['/assistenza', 'Assistenza', 'cuffie', 'assistenza', 'ufficio'],
-    ['/mailing', 'Mailing list', 'megafono', null, 'ufficio', 'online'], ['/piattaforma', 'Piattaforma', 'scudo', null, 'ufficio'],
+    ['/mailing', 'Mailing list', 'megafono', null, 'ufficio', 'online'], ['/piattaforma', 'Piattaforma', 'scudo', 'rivenditori', 'ufficio'],
   ]],
   ['Fatturazione', [
-    ['/documenti', 'Documenti', 'documenti', null, 'ufficio'], ['/ricezione', 'Ricezione e SdI', 'ricevute', 'ricezione', 'ufficio'], ['/scadenzario', 'Scadenzario', 'scadenze', null, 'ufficio'],
-    ['/solleciti', 'Solleciti', 'campana', 'solleciti', 'ufficio'], ['/banca', 'Banca', 'banca', 'banca', 'ufficio'], ['/cassa', 'Cassa', 'cassa', null, 'ufficio'],
+    ['/documenti', 'Documenti', 'documenti', 'documenti', 'ufficio'], ['/ricezione', 'Ricezione e SdI', 'ricevute', 'ricezione', 'ufficio'], ['/scadenzario', 'Scadenzario', 'scadenze', null, 'ufficio'],
+    ['/solleciti', 'Solleciti', 'campana', 'solleciti', 'ufficio'], ['/banca', 'Banca', 'banca', 'banca', 'ufficio'], ['/stripe', 'Stripe', 'euro', 'stripe', 'ufficio', 'online'], ['/cassa', 'Cassa', 'cassa', null, 'ufficio'],
   ]],
   ['Analisi', [
-    ['/rete', 'Rete vendita', 'rete', null, null, 'diretta'], ['/report', 'Report', 'report'], ['/impostazioni', 'Impostazioni', 'impostazioni', null, 'ufficio'],
+    ['/gruppo', 'Gruppo', 'cartella', null, 'gruppo'],    ['/rete', 'Rete vendita', 'rete', null, null, 'diretta'], ['/report', 'Report', 'report'], ['/impostazioni', 'Impostazioni', 'impostazioni', null, 'ufficio'],
   ]],
 ];
 
@@ -55,7 +59,9 @@ function Pagina({ rotta }) {
     case 'clienti': return b ? <SchedaCliente id={Number(b)} key={b} /> : <Clienti query={rotta.query} />;
     case 'agenda': return <Agenda query={rotta.query} />;
     case 'followup': return <Followup />;
-    case 'trattative': return <Trattative />;
+    case 'trattative': return b ? <Trattativa id={Number(b)} key={b} /> : <Trattative query={rotta.query} />;
+    case 'vendite': return <Vendite />;
+    case 'gruppo': return <Gruppo />;
     case 'documenti': return b ? <EditorDocumento id={b === 'nuovo' ? null : Number(b)} query={rotta.query} key={`${b}${rotta.query.tipo || ''}${rotta.query.cliente || ''}`} /> : <Documenti query={rotta.query} />;
     case 'ricezione': return <Ricezione query={rotta.query} />;
     case 'scadenzario': return <Scadenzario />;
@@ -65,6 +71,7 @@ function Pagina({ rotta }) {
     case 'cassa': return <Cassa />;
     case 'solleciti': return <Solleciti />;
     case 'banca': return <Banca />;
+    case 'stripe': return <Stripe />;
     case 'assistenza': return <Assistenza id={b ? Number(b) : null} query={rotta.query} />;
     case 'mailing': return <Mailing />;
     case 'piattaforma': return <Piattaforma sezione={b || ''} id={c} query={rotta.query} key={`${b || ''}/${c || ''}`} />;
@@ -125,7 +132,12 @@ export default function App() {
   const [tema, setTema] = useState(document.documentElement.dataset.tema);
   const [conteggi, setConteggi] = useState({});
 
-  const carica = useCallback(() => get('/stato').then(setStato).catch(() => setStato({ errore: true })), []);
+  const carica = useCallback(() => get('/stato').then((s) => {
+    // La società scelta prima non è più accessibile: il server indica in quale entrare.
+    if (s.cambia_azienda) { scegliAzienda(s.azienda_id); window.location.reload(); return; }
+    if (s.azienda_id) scegliAzienda(s.azienda_id);
+    setStato(s);
+  }).catch(() => setStato({ errore: true })), []);
   useEffect(() => { carica(); }, [carica]);
   useEffect(() => {
     const h = () => setRotta(leggiHash());
@@ -152,18 +164,25 @@ export default function App() {
       ricezione: (c.ricevute_da_registrare || 0) + (c.notifiche_da_abbinare || 0),
       assistenza: c.assistenza?.aperti || 0,
       solleciti: (c.solleciti?.fatture || 0) + (c.solleciti?.abbonamenti || 0),
+      rivenditori: c.rivenditori?.da_pagare || 0,
       banca: c.banca?.da_confermare || 0,
+      stripe: c.stripe?.contestazioni_aperte || 0,
+      documenti: (c.sdi_ferme || 0) + (c.sdi || []).filter((x) => ['scartato', 'rifiutato'].includes(x.stato_sdi)).reduce((t, x) => t + x.n, 0),
     })).catch(() => {});
   }, [utente, rotta.percorso]);
 
-  const ctx = useMemo(() => ({ utente, toast, apriConferma, staff: utente && utente.ruolo !== 'consulente', admin: utente?.ruolo === 'admin', ricaricaStato: carica, azienda: stato?.azienda,
-    canali: stato?.canali || [], ha: (c) => (stato?.canali || []).includes(c) }), [utente, toast, apriConferma, carica, stato?.azienda, stato?.canali]);
+  // Cambiare società ricarica tutto: nessun dato dell'altra resta sullo schermo.
+  const cambiaAzienda = useCallback((id) => { scegliAzienda(id); window.location.hash = '#/'; window.location.reload(); }, []);
+  const ctx = useMemo(() => ({ utente, toast, apriConferma, staff: utente && utente.ruolo !== 'consulente', admin: utente?.ruolo === 'admin', ricaricaStato: carica, azienda: stato?.azienda, aziendaId: stato?.azienda_id, aziende: stato?.aziende || [], gruppo: !!utente?.gruppo, cambiaAzienda,
+    canali: stato?.canali || [], ha: (c) => (stato?.canali || []).includes(c) }), [utente, toast, apriConferma, carica, cambiaAzienda, stato?.azienda, stato?.azienda_id, stato?.aziende, stato?.canali]);
 
   if (!stato) return <Caricamento />;
   if (stato.errore) return <div className="vuoto"><b>Nautilus non risponde</b>Controlla che il programma sia avviato, poi ricarica la pagina.</div>;
 
+  if (stato.senza_accesso) return <div className="vuoto"><b>Nessuna società</b>Il tuo utente non ha accesso a nessuna società: chiedi all'amministratore.<div className="mt"><button className="btn" onClick={async () => { await post('/logout').catch(() => {}); scegliAzienda(null); window.location.reload(); }}>Esci</button></div></div>;
+
   const cambiaTema = () => { const t = tema === 'scuro' ? 'chiaro' : 'scuro'; document.documentElement.dataset.tema = t; localStorage.setItem('nautilus:tema', t); setTema(t); };
-  const esci = async () => { await post('/logout').catch(() => {}); setStato((s) => ({ ...s, utente: null })); vai('/'); };
+  const esci = async () => { await post('/logout').catch(() => {}); scegliAzienda(null); setStato((s) => ({ ...s, utente: null })); vai('/'); };
 
   return (
     <AppCtx.Provider value={ctx}>
@@ -171,9 +190,14 @@ export default function App() {
         <div className={`shell ${compatta ? 'compatta' : ''}`}>
           <aside className="sidebar">
             <div className="brand"><Marchio /><div className="brand-text"><div className="brand-name">Nautilus</div><div className="brand-sub">{stato.azienda || 'CRM e fatturazione'}</div></div></div>
+            {ctx.aziende.length > 1 && (
+              <label className="scelta-societa"><span className="sr">Società</span><i style={{ background: ctx.aziende.find((a) => a.id === ctx.aziendaId)?.colore }} />
+                <select value={ctx.aziendaId} onChange={(e) => cambiaAzienda(Number(e.target.value))} title="Cambia società">{ctx.aziende.map((a) => <option key={a.id} value={a.id}>{a.nome}</option>)}</select>
+              </label>
+            )}
             <nav className="nav">
               {NAV.map(([gruppo, voci]) => {
-                const visibili = voci.filter((v) => (!v[4] || ctx.staff) && (!v[5] || ctx.ha(v[5])));
+                const visibili = voci.filter((v) => (!v[4] || (v[4] === 'gruppo' ? ctx.gruppo && ctx.aziende.length > 1 : ctx.staff)) && (!v[5] || ctx.ha(v[5])));
                 if (!visibili.length) return null;
                 return (
                   <React.Fragment key={gruppo}>
@@ -200,6 +224,7 @@ export default function App() {
               <div className="grow" />
               {ctx.ha("diretta") && <a className="btn" href="#/agenda?nuovo=1"><Icona n="agenda" s={16} />Appuntamento</a>}
               {!ctx.ha("diretta") && <a className="btn" href="#/clienti?nuovo=1"><Icona n="clienti" s={16} />Cliente</a>}
+              {!ctx.staff && ctx.ha('trattative') && <a className="btn primario" href="#/trattative?nuovo=1"><Icona n="piu" s={16} />Trattativa</a>}
               {ctx.staff && <a className="btn primario" href="#/documenti/nuovo?tipo=fattura"><Icona n="piu" s={16} />Fattura</a>}
             </header>
             <main className="content">{utente.deve_cambiare_password ? <CambioPassword onFatto={carica} /> : <Pagina rotta={rotta} />}</main>

@@ -40,8 +40,8 @@ const nyxa = {
     { id: 'g1', name: 'Invitato Gratis', email: 'gratis@test.it', plan: 'completo', status: 'active', payer: false, price: 0, createdAt: giorni(-5) },
   ],
   ledger: [
-    { id: 'pay1', provider: 'revolut', reference: 'R-1', kind: 'subscription', amount: 5.49, status: 'paid', createdAt: giorni(-20), paidAt: giorni(-20), subject: { type: 'private', id: 'p2' } },
-    { id: 'pay2', provider: 'revolut', reference: 'R-2', kind: 'invoice', invoiceId: 'i1', amount: 292.8, status: 'paid', createdAt: giorni(-1), paidAt: giorni(-1), subject: { type: 'company', id: 'az9' } },
+    { id: 'pay1', provider: 'stripe', reference: 'R-1', kind: 'subscription', amount: 5.49, status: 'paid', createdAt: giorni(-20), paidAt: giorni(-20), tax: { country: 'IT', rate: 22, net: 4.5, amount: 0.99, source: 'stripe' }, subject: { type: 'private', id: 'p2' } },
+    { id: 'pay2', provider: 'stripe', reference: 'R-2', kind: 'invoice', invoiceId: 'i1', amount: 292.8, status: 'paid', createdAt: giorni(-1), paidAt: giorni(-1), subject: { type: 'company', id: 'az9' } },
   ],
   support: [
     { id: 's1', name: 'Giulia Neri', email: 'anna@test.it', message: 'Non riesco ad accedere alla Suite', source: 'contatti', category: 'contatti', topic: 'account', status: 'new', createdAt: giorni(-1) },
@@ -141,9 +141,10 @@ test('abbonamenti e cassa: MRR, sospesi, rinnovi previsti', async () => {
   const entrateAbb = c.previsione.reduce((t, w) => t + w.entrate_abbonamenti, 0);
   assert.ok(entrateAbb >= 5.49 * 2 + 179.88 - 0.01, `rinnovi mensili ripetuti e l'annuale: ${entrateAbb}`);
   assert.ok(c.mesi.at(-1).incassato_online >= 0);
+  assert.deepStrictEqual({ ...db.get("SELECT iva_aliquota, iva_paese FROM pagamenti_online WHERE nyxa_id = 'pay1'") }, { iva_aliquota: 22, iva_paese: 'IT' });
   const csv = await chiama('GET', '/pagamenti-online.csv');
-  assert.match(csv.data, /Imponibile \(IVA 22%\)/);
-  assert.match(csv.data, /;5,49;4,5;0,99;/);
+  assert.match(csv.data, /Imponibile;Aliquota IVA %;IVA/);
+  assert.match(csv.data, /;5,49;4,5;22;0,99;/);
 });
 
 test('fattura a richiesta per un pagamento online di un privato', async () => {
@@ -316,4 +317,22 @@ test('mailing list: campagne e iscritti da Nyxa', async () => {
   assert.strictEqual(nuova.status, 201);
   const inv = await chiama('POST', '/mailing/campagne/c1/invia');
   assert.strictEqual(inv.data.total, 42);
+});
+
+test('privati: fattura intestata alla partita IVA', async () => {
+  nyxa.subscribers.push(
+    { id: 'p4', name: 'Sara Neri', email: 'sara@test.it', fiscalCode: 'NRESRA80A41F205X', plan: 'personale', billingPeriod: 'monthly', status: 'active', payer: true, price: 4.5, autoRenew: true, createdAt: giorni(-3),
+      invoice: { to: 'vat', vat: '01234567897', legalName: '', sdi: 'ABC1234', pec: '', billingAddress: 'Via Po 3, 10100 Torino (TO)' } },
+    { id: 'p5', name: 'Ugo Blu', email: 'ugo@test.it', fiscalCode: 'BLUGUO80A01F205X', plan: 'personale', billingPeriod: 'monthly', status: 'active', payer: true, price: 4.5, autoRenew: true, createdAt: giorni(-3),
+      invoice: { to: 'vat', vat: '01234567897', legalName: 'Blu Srl', sdi: '', pec: 'blu@pec.it', billingAddress: 'Via Po 4, 10100 Torino (TO)' } },
+  );
+  assert.strictEqual((await chiama('POST', '/nyxa/sincronizza')).status, 200);
+  const piva = (id) => { const x = db.get('SELECT * FROM clienti WHERE nyxa_id = ?', id); return [x.tipo, x.partita_iva, x.codice_fiscale, x.codice_destinatario, x.pec, x.comune]; };
+  assert.deepStrictEqual(piva('u:p4'), ['privato', '01234567897', '', 'ABC1234', '', 'Torino']);
+  assert.deepStrictEqual(piva('u:p5'), ['azienda', '01234567897', '', '', 'blu@pec.it', 'Torino'], 'stessa P.IVA, account diverso: scheda sua');
+  const xml = (id) => { const x = db.get('SELECT * FROM clienti WHERE nyxa_id = ?', id);
+    return require('../server/lib/fatturapa').genera({ tipo: 'fattura', numero: 1, data: '2026-12-29', righe: [{ descrizione: 'NYXA', quantita: 1, prezzo: 10, aliquota_perc: 22 }], cliente: x }, db.getSetting('azienda')).xml.split('<CessionarioCommittente>')[1]; };
+  assert.match(xml('u:p4'), /<IdCodice>01234567897<\/IdCodice>[\s\S]*<Nome>Sara<\/Nome>/);
+  assert.doesNotMatch(xml('u:p4'), /<CodiceFiscale>/);
+  assert.match(xml('u:p5'), /<Denominazione>Blu Srl<\/Denominazione>/);
 });

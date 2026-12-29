@@ -21,7 +21,7 @@ export default function Abbonamenti({ query = {} }) {
   const [giro, setGiro] = useState(0);
   return (
     <>
-      <Testata titolo="Abbonamenti" sotto="Privati abbonati e contratti delle aziende su Nyxa, pagamenti online (Revolut Pay)">
+      <Testata titolo="Abbonamenti" sotto="Privati abbonati e contratti delle aziende su Nyxa, pagamenti online (Stripe)">
         <Btn icona="aggiorna" onClick={() => vai('/impostazioni/nyxa')}>Connettore Nyxa</Btn>
         <Btn v="primario" icona="piu" onClick={() => setNuovo(true)}>Nuovo abbonato</Btn>
       </Testata>
@@ -120,7 +120,7 @@ function Pagamenti() {
         <div className="grow" />
         <Btn icona="scarica" onClick={() => scarica(`/pagamenti-online.csv?dal=${f.dal}&al=${f.al}`)}>Registro incassi CSV</Btn>
       </div>
-      <Avviso>I pagamenti dei privati sono IVA inclusa. Il registro CSV riporta lo scorporo al 22% per il registro dei corrispettivi; la fattura si fa solo a chi la chiede (con «Fai la fattura»). Verificate l'impostazione con il commercialista.</Avviso>
+      <Avviso>Ogni pagamento dei privati riceve la sua fattura da solo, con l'IVA scorporata; se manca l'indirizzo, resta in bozza finché il cliente non lo aggiunge su Nyxa. Un rimborso genera la nota di credito. Nel registro CSV la colonna «Fattura» dice quali incassi sono già fatturati: quelli non vanno anche tra i corrispettivi.</Avviso>
       <div className="card mt">
         {caricamento && !dati ? <Caricamento /> : !righe.length ? <Vuoto icona="cassa" titolo="Nessun pagamento">Nessun pagamento online nel periodo.</Vuoto> : (
           <>

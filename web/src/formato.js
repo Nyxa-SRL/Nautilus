@@ -30,7 +30,7 @@ export const STATI_APP = { programmato: ['Programmato', 'blu'], concluso: ['Conc
 export const TIPI_DOC = { fattura: 'Fattura', nota_credito: 'Nota di credito', preventivo: 'Preventivo', proforma: 'Proforma' };
 export const STATI_DOC = { bozza: ['Bozza', 'grigio'], emesso: ['Emesso', 'acqua'], accettato: ['Accettato', 'verde'], rifiutato: ['Rifiutato', 'rosso'], annullato: ['Annullato', 'grigio'] };
 export const STATI_SDI = {
-  non_applicabile: ['—', 'grigio'], da_inviare: ['Da inviare', 'ambra'], esportato: ['In Easyfatt', 'blu'], inviato: ['Inviata allo SdI', 'blu'],
+  non_applicabile: ['—', 'grigio'], da_inviare: ['Da inviare', 'ambra'], esportato: ['Gestita altrove', 'blu'], inviato: ['Inviata allo SdI', 'blu'],
   consegnato: ['Consegnata', 'verde'], mancata_consegna: ['Nel cassetto fiscale', 'ambra'], scartato: ['Scartata', 'rosso'],
   accettato: ['Accettata (PA)', 'verde'], rifiutato: ['Rifiutata (PA)', 'rosso'], decorrenza_termini: ['Decorsi i termini', 'verde'],
 };

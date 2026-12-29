@@ -37,6 +37,7 @@ function salvaConfig(input = {}) {
     next.chiave_privata = cifra(pem);
   }
   if (input.togli_firma) delete next.chiave_privata;
+  if (next.attivo && next.sync_automatico_minuti === undefined) next.sync_automatico_minuti = 15;
   db.setSetting('revolut', next);
   return pubblica();
 }
@@ -86,7 +87,10 @@ async function prova(fetchImpl) {
  * con `to` = created_at dell'ultimo della pagina precedente (come dice la specifica).
  * → [{ esterno_id, data, importo, valuta, ordinante, causale }]
  */
-async function entrate(da, fetchImpl) {
+const entrate = (da, fetchImpl) => movimenti(da, 1, fetchImpl);
+/** Bonifici in uscita, con l'importo positivo: servono a riconoscere i pagamenti ai Rivenditori. */
+const uscite = (da, fetchImpl) => movimenti(da, -1, fetchImpl);
+async function movimenti(da, segno, fetchImpl) {
   const c = config();
   const visti = new Map();
   let fino = null;
@@ -96,10 +100,10 @@ async function entrate(da, fetchImpl) {
     for (const t of pagina) {
       if (t.state !== 'completed' || !['topup', 'transfer'].includes(t.type)) continue;
       for (const g of t.legs || []) {
-        if (!(g.amount > 0) || (c.conto_id && g.account_id !== c.conto_id)) continue;
+        if (!(g.amount * segno > 0) || (c.conto_id && g.account_id !== c.conto_id)) continue;
         const id = `${t.id}:${g.leg_id || 0}`;
         visti.set(id, {
-          esterno_id: id, data: String(t.completed_at || t.created_at).slice(0, 10), importo: Math.round(g.amount * 100) / 100,
+          esterno_id: id, data: String(t.completed_at || t.created_at).slice(0, 10), importo: Math.round(Math.abs(g.amount) * 100) / 100,
           valuta: g.currency || 'EUR', ordinante: ordinanteDa(g.description), causale: String(t.reference || '').trim(),
         });
       }
@@ -117,4 +121,4 @@ function ordinanteDa(descrizione) {
   return (m ? m[1] : t).trim();
 }
 
-module.exports = { config, pubblica, salvaConfig, firma, chiama, prova, entrate, ordinanteDa, BASI };
+module.exports = { config, pubblica, salvaConfig, firma, chiama, prova, entrate, uscite, ordinanteDa, BASI };

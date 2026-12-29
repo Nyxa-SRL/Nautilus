@@ -28,13 +28,17 @@ const RISCHIO = { high: ['Alto', 'rosso'], alto: ['Alto', 'rosso'], medium: ['Me
 export default function AziendaNyxa({ cid }) {
   const { dati: a, errore, caricamento, ricarica } = useDati(NX(`/companies/${enc(cid)}`));
   const [tab, setTab] = useState('riepilogo');
+  const partner = !!a?.partner?.enabled;
+  const { dati: tutte } = useDati(partner ? NX('/companies') : null);
+  const finali = tutte?.find((x) => x.poolOf === cid);
   if (errore) return <Avviso tipo="ambra">Nyxa non risponde per questa azienda: {errore.message}</Avviso>;
   if (!a) return caricamento ? <Caricamento /> : null;
   return (
     <>
-      <div className="mb"><Tabs valore={tab} onChange={setTab} voci={[['riepilogo', 'Riepilogo'], ['persone', 'Persone'], ['phishing', 'Phishing'], ['darkweb', 'Dark web'], ['academy', 'Academy'], ['conteggi', 'Conteggi mensili']]} /></div>
+      <div className="mb"><Tabs valore={tab} onChange={setTab} voci={[['riepilogo', 'Riepilogo'], ...(partner ? [['finali', 'Clienti finali']] : []), ['persone', 'Persone'], ['phishing', 'Phishing'], ['darkweb', 'Dark web'], ['academy', 'Academy'], ['conteggi', 'Conteggi mensili']]} /></div>
       {a.isDemo && <Avviso>Azienda demo: niente invii reali (phishing e avvisi sono disattivati da Nyxa).</Avviso>}
       {tab === 'riepilogo' && <Riepilogo a={a} ricarica={ricarica} />}
+      {tab === 'finali' && (finali ? <Persone a={finali} /> : tutte ? <Vuoto icona="clienti">Il partner non ha ancora clienti finali.</Vuoto> : <Caricamento />)}
       {tab === 'persone' && <Persone a={a} />}
       {tab === 'phishing' && <Phishing a={a} />}
       {tab === 'darkweb' && <DarkWeb a={a} />}
@@ -77,7 +81,7 @@ function Riepilogo({ a, ricarica }) {
         <Card titolo="Dati" icona="clienti" azioni={<Btn sm v="ghost" icona="modifica" onClick={() => setModifica(true)}>Modifica</Btn>}>
           <dl className="dati-lista">
             <dt>Nome</dt><dd>{a.name}</dd>
-            <dt>Tipo</dt><dd>{a.kind === 'school' ? 'Istituto (Scuola)' : 'Azienda'}{a.partner ? ' · tramite partner' : ''}</dd>
+            <dt>Tipo</dt><dd>{a.kind === 'school' ? 'Istituto (Scuola)' : 'Azienda'}{a.partner?.enabled ? ' · Partner NYXA' : ''}</dd>
             <dt>Referente</dt><dd>{a.contactEmail || '—'}</dd>
             <dt>Telefono</dt><dd>{a.contactPhone || '—'}</dd>
             <dt>Stato</dt><dd><StatoAzienda a={a} /></dd>

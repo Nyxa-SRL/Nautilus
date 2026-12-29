@@ -1,4 +1,4 @@
-// Impostazioni: azienda, modello di vendita, documenti, IVA e pagamenti, listino, Easyfatt, Nyxa, email, richiami,
+// Impostazioni: azienda, modello di vendita, documenti, IVA e pagamenti, listino, Nyxa, Sibill, Stripe, banca, email, richiami,
 // solleciti, assistenza, utenti, backup.
 import React, { useEffect, useState } from 'react';
 import Icona from '../icone.jsx';
@@ -9,16 +9,16 @@ import { SceltaCanali } from './Accesso.jsx';
 
 const SEZIONI = [
   ['azienda', 'Azienda', 'impostazioni'], ['vendite', 'Modello di vendita', 'stella'], ['documenti', 'Documenti e numerazione', 'documenti'],
-  ['iva', 'IVA e pagamenti', 'euro'], ['articoli', 'Listino', 'nota'], ['easyfatt', 'Danea Easyfatt', 'cartella'], ['nyxa', 'Connettore Nyxa', 'collega'], ['banca', 'Banca (Revolut)', 'banca'],
+  ['iva', 'IVA e pagamenti', 'euro'], ['articoli', 'Listino', 'nota'], ['nyxa', 'Connettore Nyxa', 'collega'], ['sibill', 'Sibill (SdI)', 'ricevute'], ['stripe', 'Stripe', 'euro'], ['banca', 'Banca', 'banca'],
   ['email', 'Posta in uscita', 'posta', 'admin'], ['solleciti', 'Solleciti di pagamento', 'campana'], ['assistenza', 'Assistenza', 'cuffie'],
   ['appuntamenti', 'Appuntamenti e richiami', 'agenda', null, 'diretta'],
-  ['utenti', 'Utenti', 'clienti', 'admin'], ['manutenzione', 'Backup e importazioni', 'scudo', 'admin'], ['registro', 'Registro attività', 'info'],
+  ['societa', 'Società', 'cartella', 'gruppo'], ['utenti', 'Utenti', 'clienti', 'gruppo'], ['manutenzione', 'Backup e importazioni', 'scudo', 'admin'], ['registro', 'Registro attività', 'info'],
 ];
 
 export default function Impostazioni({ sezione = 'azienda' }) {
-  const { admin, ha } = useApp();
-  const voci = SEZIONI.filter(([, , , ruolo, canale]) => (!ruolo || admin) && (!canale || ha(canale)));
-  const Corpo = { azienda: Azienda, vendite: Vendite, documenti: Documenti, iva: Iva, articoli: Articoli, easyfatt: Easyfatt, nyxa: Nyxa, banca: Banca, email: Email, solleciti: Solleciti, assistenza: AssistenzaImp, appuntamenti: Appuntamenti, utenti: Utenti, manutenzione: Manutenzione, registro: Registro }[sezione] || Azienda;
+  const { admin, ha, gruppo } = useApp();
+  const voci = SEZIONI.filter(([, , , ruolo, canale]) => (!ruolo || (ruolo === 'gruppo' ? gruppo : admin)) && (!canale || ha(canale)));
+  const Corpo = { azienda: Azienda, vendite: Vendite, documenti: Documenti, iva: Iva, articoli: Articoli, nyxa: Nyxa, sibill: Sibill, stripe: Stripe, banca: Banca, email: Email, solleciti: Solleciti, assistenza: AssistenzaImp, appuntamenti: Appuntamenti, societa: Societa, utenti: Utenti, manutenzione: Manutenzione, registro: Registro }[sezione] || Azienda;
   return (
     <>
       <Testata titolo="Impostazioni" />
@@ -91,8 +91,11 @@ function Vendite() {
     <>
       <Card titolo="Come vende l'azienda" icona="stella">
         <p className="muted small" style={{ marginTop: 0 }}>Nautilus mostra solo le sezioni che servono: con la sola vendita online spariscono agenda, richiami post-vendita e rete vendita; i dati restano e tornano visibili se riattivi il canale.</p>
-        <SceltaCanali valore={v.canali || []} onChange={(c) => setV({ canali: c })} />
+        <SceltaCanali valore={v.canali || []} onChange={(c) => setV({ ...v, canali: c })} />
       </Card>
+      {v.canali?.includes('trattative') && <Card titolo="Venditori" icona="trattative">
+        <Campo label="Sconto massimo che un venditore può fare da solo (%)" hint="Oltre, il preventivo lo prepara l'ufficio. I venditori sono interni: nessuna provvigione sulle trattative."><Input type="number" min="0" max="100" value={v.sconto_max_venditori ?? 20} onChange={(e) => setV({ ...v, sconto_max_venditori: e.target.value })} style={{ maxWidth: 120 }} /></Campo>
+      </Card>}
       <Salva onClick={async () => { await salva(); ricaricaStato(); }} occupato={occupato || !v.canali?.length} />
     </>
   );
@@ -104,7 +107,7 @@ function Documenti() {
   return (
     <>
       <Card titolo="Numerazione" icona="documenti">
-        <p className="muted small" style={{ marginTop: 0 }}>La numerazione riparte da 1 ogni anno, per tipo e sezionale. Il sezionale (es. «A», «E») si aggiunge al numero: 12/A. Lascia vuoto per numeri semplici; deve coincidere con quello che usi in Easyfatt.</p>
+        <p className="muted small" style={{ marginTop: 0 }}>La numerazione riparte da 1 ogni anno, per tipo e sezionale. Il sezionale (es. «A», «E») si aggiunge al numero: 12/A. Lascia vuoto per numeri semplici; i numeri non devono sovrapporsi a quelli di fatture emesse altrove nello stesso anno.</p>
         <div className="form-grid">
           <Campo label="Sezionale fatture" className="c4"><Input value={v.sezionale_fatture} onChange={set('sezionale_fatture')} maxLength={10} /></Campo>
           <Campo label="Sezionale note di credito" className="c4"><Input value={v.sezionale_note_credito} onChange={set('sezionale_note_credito')} maxLength={10} /></Campo>
@@ -255,35 +258,113 @@ function ArticoloForm({ a, aliquote, onChiudi, onFatto }) {
   );
 }
 
-function Easyfatt() {
-  const { v, set, setV, salva, occupato } = useSezione('easyfatt');
-  const [verifiche, setVerifiche] = useState({});
+function Sibill() {
+  const { admin } = useApp();
+  const { dati, ricarica } = useDati('/sibill');
+  const [v, setV] = useState(null);
+  const [token, setToken] = useState('');
+  const [prova, setProva] = useState(null);
+  const [esegui, occupato] = useAzione();
+  useEffect(() => { if (dati) setV(dati); }, [dati]);
   if (!v) return <Caricamento />;
-  const verifica = async (k) => { const r = await get(`/cartelle/verifica?percorso=${encodeURIComponent(v[k])}`).catch((e) => ({ ok: false, messaggio: e.message })); setVerifiche({ ...verifiche, [k]: r }); };
-  const cartella = (k, label, hint) => (
-    <Campo label={label} className="c12" hint={hint} err={verifiche[k] && !verifiche[k].ok ? verifiche[k].messaggio : undefined}>
-      <div className="row"><Input value={v[k]} onChange={set(k)} className="mono" placeholder="C:\Easyfatt\Scambio" /><Btn onClick={() => verifica(k)} disabled={!v[k]}>Verifica</Btn>{verifiche[k]?.ok && <Badge c="verde">Raggiungibile</Badge>}</div>
-    </Campo>
-  );
+  const set = (k, x) => setV({ ...v, [k]: x });
+  const salva = async () => {
+    await esegui(() => put('/sibill', { attivo: !!v.attivo, ambiente: v.ambiente, invio_automatico: v.invio_automatico !== false, emetti_nyxa: v.emetti_nyxa !== false, automatico_dal: v.automatico_dal && v.automatico_dal !== dati.automatico_dal ? v.automatico_dal : undefined, crea_anagrafiche: v.crea_anagrafiche !== false, scarica_passive: v.scarica_passive !== false, passive_dal: v.passive_dal || undefined, sync_automatico_minuti: v.sync_automatico_minuti, token: token || undefined }), 'Collegamento salvato');
+    setToken(''); ricarica();
+  };
+  const verifica = async () => { setProva(null); try { setProva(await post('/sibill/prova')); ricarica(); } catch (e) { setProva({ ok: false, errore: e.message }); } };
   return (
     <>
-      <Card titolo="Come lavorano insieme Nautilus ed Easyfatt" icona="cartella">
-        <ol className="passaggi">
-          <li><b>Fatture emesse.</b> Le emetti in Nautilus e le passi a Easyfatt: Nautilus scrive un file <span className="mono">.DefXml</span> nella cartella di scambio. In Easyfatt: <i>File → Importa → Documenti da file Easyfatt-Xml</i>, poi invii allo SdI dal pannello Fattura elettronica.</li>
-          <li><b>Ricevute SdI e fatture dei fornitori.</b> Esporta da Easyfatt (o scarica dal cassetto fiscale) gli XML e le ricevute nella cartella delle ricevute: Nautilus le legge, aggiorna lo stato delle fatture e registra gli acquisti.</li>
-          <li><b>Anagrafica clienti.</b> L'elenco clienti di Easyfatt esportato in CSV si importa da <a href="#/ricezione">Ricezione</a>; i doppioni vengono riconosciuti da P.IVA e codice fiscale.</li>
-        </ol>
-      </Card>
-      <Card titolo="Cartelle" icona="cartella">
+      <Card titolo="Sibill" icona="ricevute" azioni={<Badge c={v.attivo ? 'verde' : 'grigio'}>{v.attivo ? 'Attivo' : 'Spento'}</Badge>}>
+        <p className="muted small" style={{ marginTop: 0 }}>Con Sibill le fatture elettroniche partono da Nautilus verso lo SdI, gli esiti tornano qui e le fatture dei fornitori arrivano da sole. Serve un piano con la fatturazione attiva. Gli altri conti in banca si scelgono in <a href="#/impostazioni/banca">Banca</a>.</p>
         <div className="form-grid">
-          {cartella('cartella_scambio', 'Cartella di scambio', 'Qui Nautilus scrive i documenti da importare in Easyfatt. Percorso completo.')}
-          {cartella('cartella_ricevute', 'Cartella delle ricevute e delle fatture passive', 'Da qui Nautilus legge XML, P7M e ricevute SdI. Può coincidere con quella di scambio.')}
-          <Campo label="Controllo automatico" className="c6"><Scelta opzioni={[[0, 'Solo a mano'], [5, 'Ogni 5 minuti'], [15, 'Ogni 15 minuti'], [60, 'Ogni ora']]} value={v.controllo_automatico_minuti} onChange={(e) => setV({ ...v, controllo_automatico_minuti: Number(e.target.value) })} /></Campo>
-          <div className="c12"><Spunta label="Usa i codici cliente di Nautilus in Easyfatt (es. C00012); spegni se in Easyfatt hai già una codifica tua" checked={v.codice_cliente_da_nautilus} onChange={(x) => setV({ ...v, codice_cliente_da_nautilus: x })} /></div>
+          <div className="c12"><Spunta label="Collegamento attivo" checked={!!v.attivo} onChange={(x) => set('attivo', x)} disabled={!admin} /></div>
+          <Campo label="Token" className="c8" hint={v.token_impostato ? 'Già salvato (cifrato). Scrivine uno nuovo solo per sostituirlo.' : 'Il token API della tua azienda su Sibill.'}>
+            <Input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={v.token_impostato ? '•••••••••••• salvato' : 'token'} autoComplete="off" disabled={!admin} />
+          </Campo>
+          <Campo label="Ambiente" className="c4"><Scelta opzioni={[['production', 'Vero (SdI)'], ['sandbox', 'Prove']]} value={v.ambiente || 'production'} onChange={(e) => set('ambiente', e.target.value)} disabled={!admin} /></Campo>
+          {v.azienda_nome && <div className="c12 small muted">Azienda su Sibill: <b>{v.azienda_nome}</b>{v.azienda_piva && ` (P.IVA ${v.azienda_piva})`}</div>}
+          <div className="sezione-form">Lavoro automatico</div>
+          <div className="c12 col">
+            <Spunta label="Emetti da sole le fatture in arrivo da Nyxa, quando i dati ci sono tutti e i conti tornano" checked={v.emetti_nyxa !== false} onChange={(x) => set('emetti_nyxa', x)} disabled={!admin} />
+            <Spunta label="Invia allo SdI ogni fattura e nota di credito appena emessa" checked={v.invio_automatico !== false} onChange={(x) => set('invio_automatico', x)} disabled={!admin} />
+            <Spunta label="Crea su Sibill l'anagrafica di chi ha pagato online ed è rimasto senza fattura" checked={v.crea_anagrafiche !== false} onChange={(x) => set('crea_anagrafiche', x)} disabled={!admin} />
+            <Spunta label="Scarica le fatture dei fornitori" checked={v.scarica_passive !== false} onChange={(x) => set('scarica_passive', x)} disabled={!admin} />
+          </div>
+          {v.automatico_dal && <Campo label="Fatture emesse da sole dal" className="c4" hint="Recupera anche i pagamenti dei privati dei 12 giorni prima, se non sono già fatturati. Il resto si invia a mano"><Input type="date" value={String(v.automatico_dal).slice(0, 10)} onChange={(e) => set('automatico_dal', e.target.value)} disabled={!admin} /></Campo>}
+          <Campo label="Fatture dei fornitori dal" className="c4" hint="Vuoto = dal primo del mese in cui accendi"><Input type="date" value={v.passive_dal || ''} onChange={(e) => set('passive_dal', e.target.value)} disabled={!admin} /></Campo>
+          <Campo label="Controllo" className="c4"><Scelta opzioni={[[0, 'Solo a mano'], [5, 'Ogni 5 minuti'], [15, 'Ogni 15 minuti'], [60, 'Ogni ora']]} value={v.sync_automatico_minuti ?? 15} onChange={(e) => set('sync_automatico_minuti', Number(e.target.value))} disabled={!admin} /></Campo>
         </div>
+        {v.ultimo_errore && <div className="mt"><Avviso tipo="ambra">Ultimo controllo{v.ultimo_giro ? ` (${dataOra(v.ultimo_giro)})` : ''}: {v.ultimo_errore}</Avviso></div>}
+        {prova && <div className="mt">{prova.ok ? <Avviso tipo="verde">Collegato: {prova.azienda}{prova.piva ? ` (P.IVA ${prova.piva})` : ''}.</Avviso> : <Avviso tipo="rosso">{prova.errore}</Avviso>}</div>}
       </Card>
-      <Salva onClick={salva} occupato={occupato} />
+      <div className="row"><div className="grow" />
+        {admin && <Btn onClick={verifica} icona="collega" disabled={!v.token_impostato}>Prova il collegamento</Btn>}
+        {admin && <Btn v="primario" icona="ok" onClick={salva} disabled={occupato}>Salva</Btn>}
+      </div>
     </>
+  );
+}
+
+function Stripe() {
+  const { admin } = useApp();
+  const { dati, ricarica } = useDati('/stripe');
+  const [v, setV] = useState(null);
+  const [chiave, setChiave] = useState('');
+  const [prova, setProva] = useState(null);
+  const [esegui, occupato] = useAzione();
+  useEffect(() => { if (dati) setV(dati); }, [dati]);
+  if (!v) return <Caricamento />;
+  const set = (k, x) => setV({ ...v, [k]: x });
+  const salva = async () => { await esegui(() => put('/stripe', { attivo: !!v.attivo, sync_automatico_minuti: v.sync_automatico_minuti, giorni_iniziali: v.giorni_iniziali, chiave: chiave || undefined }), 'Collegamento salvato'); setChiave(''); ricarica(); };
+  const verifica = async () => { setProva(null); try { setProva(await post('/stripe/prova')); } catch (e) { setProva({ ok: false, errore: e.message }); } };
+  return (
+    <>
+      <Card titolo="Stripe" icona="euro" azioni={<Badge c={v.attivo ? 'verde' : 'grigio'}>{v.attivo ? (v.prova ? 'Attivo (prove)' : 'Attivo') : 'Spento'}</Badge>}>
+        <p className="muted small" style={{ marginTop: 0 }}>Gli incassi con carta li fa Nyxa. Nautilus legge da Stripe commissioni, rimborsi, contestazioni e accrediti, e riconosce ogni accredito tra i movimenti della banca. Solo lettura.</p>
+        <div className="form-grid">
+          <div className="c12"><Spunta label="Collegamento attivo" checked={!!v.attivo} onChange={(x) => set('attivo', x)} disabled={!admin} /></div>
+          <Campo label="Chiave limitata" className="c12" hint={v.chiave_impostata ? 'Già salvata (cifrata). Scrivine una nuova solo per sostituirla.' : 'Stripe → Sviluppatori → Chiavi API → Crea chiave limitata, con la sola lettura di Payouts, Balance transactions, Charges and refunds e Disputes. La chiave segreta completa (sk_…) non è accettata.'}>
+            <Input type="password" value={chiave} onChange={(e) => setChiave(e.target.value)} placeholder={v.chiave_impostata ? '•••••••••••• salvata' : 'rk_live_…'} autoComplete="off" disabled={!admin} />
+          </Campo>
+          <Campo label="Lettura automatica" className="c4"><Scelta opzioni={[[0, 'Solo a mano'], [15, 'Ogni 15 minuti'], [60, 'Ogni ora'], [360, 'Ogni 6 ore']]} value={v.sync_automatico_minuti ?? 60} onChange={(e) => set('sync_automatico_minuti', Number(e.target.value))} disabled={!admin} /></Campo>
+          <Campo label="Alla prima lettura, giorni indietro" className="c4"><Input type="number" min="1" max="730" value={v.giorni_iniziali || 90} onChange={(e) => set('giorni_iniziali', Number(e.target.value))} disabled={!admin} /></Campo>
+          <div className="c4" style={{ alignSelf: 'end' }}><span className="small muted">Ultima lettura: {v.ultima_sincronizzazione ? dataOra(v.ultima_sincronizzazione) : 'mai'}</span></div>
+        </div>
+        {prova && <div className="mt">{prova.ok ? <Avviso tipo="verde">Chiave valida: ci sono tutti i permessi di lettura che servono.</Avviso> : <Avviso tipo="rosso">{prova.errore}</Avviso>}</div>}
+      </Card>
+      <div className="row"><div className="grow" />
+        {admin && <Btn onClick={verifica} icona="collega" disabled={!v.chiave_impostata}>Prova la chiave</Btn>}
+        {admin && <Btn v="primario" icona="ok" onClick={salva} disabled={occupato}>Salva</Btn>}
+      </div>
+    </>
+  );
+}
+
+/** Gli altri conti in banca, letti tramite Sibill. */
+function AltriConti() {
+  const { admin, toast } = useApp();
+  const { dati: sib, ricarica } = useDati('/sibill');
+  const [conti, setConti] = useState(null);
+  const [attivi, setAttivi] = useState(false);
+  const [esegui, occupato] = useAzione();
+  useEffect(() => { if (sib) setAttivi(!!sib.leggi_conti); }, [sib]);
+  if (!sib) return null;
+  const leggi = async () => { try { setConti(await get('/sibill/conti')); } catch (e) { toast(e.message, 'errore'); } };
+  const salva = async () => { await esegui(() => put('/sibill', { leggi_conti: attivi, conti: conti ? conti.filter((c) => c.scelto).map(({ id, nome }) => ({ id, nome })) : undefined }), 'Conti salvati'); ricarica(); };
+  return (
+    <Card titolo="Altri conti (Sibill)" icona="banca" azioni={<Badge c={sib.attivo && sib.leggi_conti && sib.conti?.length ? 'verde' : 'grigio'}>{sib.attivo && sib.leggi_conti && sib.conti?.length ? 'Attivo' : 'Spento'}</Badge>}>
+      <p className="muted small" style={{ marginTop: 0 }}>I bonifici in arrivo sui conti collegati a Sibill, diversi da Revolut. Revolut si legge direttamente: qui non va scelto, o i movimenti risulterebbero doppi.</p>
+      {!sib.attivo ? <Avviso>Prima collega <a href="#/impostazioni/sibill">Sibill</a>.</Avviso> : (
+        <div className="col">
+          <Spunta label="Leggi i bonifici di questi conti" checked={attivi} onChange={setAttivi} disabled={!admin} />
+          {conti ? (conti.length ? conti.map((c) => (
+            <Spunta key={c.id} label={`${c.nome}${c.saldo != null ? ` · saldo ${euro(c.saldo)}` : ''}${c.revolut ? ' · già letto da Revolut' : ''}`} checked={c.scelto} disabled={!admin || (c.revolut && !c.scelto)} onChange={(x) => setConti(conti.map((k) => (k.id === c.id ? { ...k, scelto: x } : k)))} />
+          )) : <span className="small muted">Su Sibill non ci sono conti collegati.</span>) : <span className="small muted">{sib.conti?.length ? `Conti scelti: ${sib.conti.map((c) => c.nome).join(', ')}` : 'Nessun conto scelto.'}</span>}
+          {admin && <div className="row"><Btn sm icona="aggiorna" onClick={leggi}>{sib.conti?.length ? 'Cambia i conti' : 'Scegli i conti'}</Btn><div className="grow" /><Btn sm v="primario" icona="ok" onClick={salva} disabled={occupato}>Salva</Btn></div>}
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -299,7 +380,7 @@ function Banca() {
   if (!v) return <Caricamento />;
   const set = (k, x) => setV({ ...v, [k]: x });
   const salva = async () => {
-    await esegui(() => put('/banca/revolut', { attivo: !!v.attivo, ambiente: v.ambiente || 'production', conto_id: v.conto_id || '', sync_automatico_minuti: v.sync_automatico_minuti || 0, abbina_automatico: v.abbina_automatico !== false, giorni_iniziali: v.giorni_iniziali || 60, chiave: chiave || undefined, chiave_privata: pem || undefined }), 'Collegamento salvato');
+    await esegui(() => put('/banca/revolut', { attivo: !!v.attivo, ambiente: v.ambiente || 'production', conto_id: v.conto_id || '', sync_automatico_minuti: v.sync_automatico_minuti ?? 15, abbina_automatico: v.abbina_automatico !== false, giorni_iniziali: v.giorni_iniziali || 60, chiave: chiave || undefined, chiave_privata: pem || undefined }), 'Collegamento salvato');
     setChiave(''); setPem(''); ricarica();
   };
   const verifica = async () => { setProva(null); try { setProva(await post('/banca/revolut/prova')); } catch (e) { setProva({ ok: false, errore: e.message }); } };
@@ -319,9 +400,9 @@ function Banca() {
           </Campo>
           <div className="sezione-form">Abbinamento</div>
           <div className="c12 col">
-            <Spunta label="Abbina da solo i bonifici sicuri (un'unica fattura con importo giusto e numero in causale o ordinante uguale al cliente)" checked={v.abbina_automatico !== false} onChange={(x) => set('abbina_automatico', x)} disabled={!admin} />
+            <Spunta label="Su tutti i conti, abbina da solo i bonifici sicuri (un'unica fattura con importo giusto e numero in causale o ordinante uguale al cliente)" checked={v.abbina_automatico !== false} onChange={(x) => set('abbina_automatico', x)} disabled={!admin} />
           </div>
-          <Campo label="Lettura automatica" className="c4"><Scelta opzioni={[[0, 'Solo a mano'], [15, 'Ogni 15 minuti'], [60, 'Ogni ora'], [360, 'Ogni 6 ore']]} value={v.sync_automatico_minuti || 0} onChange={(e) => set('sync_automatico_minuti', Number(e.target.value))} disabled={!admin} /></Campo>
+          <Campo label="Lettura automatica" className="c4"><Scelta opzioni={[[0, 'Solo a mano'], [15, 'Ogni 15 minuti'], [60, 'Ogni ora'], [360, 'Ogni 6 ore']]} value={v.sync_automatico_minuti ?? 15} onChange={(e) => set('sync_automatico_minuti', Number(e.target.value))} disabled={!admin} /></Campo>
           <Campo label="Alla prima lettura, giorni indietro" className="c4"><Input type="number" min="1" max="365" value={v.giorni_iniziali || 60} onChange={(e) => set('giorni_iniziali', Number(e.target.value))} disabled={!admin} /></Campo>
           <div className="c4" style={{ alignSelf: 'end' }}><span className="small muted">Ultima lettura: {v.ultima_sincronizzazione ? dataOra(v.ultima_sincronizzazione) : 'mai'}</span></div>
         </div>
@@ -332,6 +413,7 @@ function Banca() {
         {admin && <Btn onClick={verifica} icona="collega" disabled={!v.chiave_impostata}>Prova la chiave</Btn>}
         {admin && <Btn v="primario" icona="ok" onClick={salva} disabled={occupato}>Salva</Btn>}
       </div>
+      <AltriConti />
     </>
   );
 }
@@ -354,7 +436,7 @@ function Nyxa() {
     <>
       {!ha('online') && <Avviso>Il connettore serve soprattutto per la vendita online: attiva «Vendita online» in <a href="#/impostazioni/vendite">Modello di vendita</a> per vedere i clienti della piattaforma nel cruscotto.</Avviso>}
       <Card titolo="Connettore Nyxa" icona="collega" azioni={<Badge c={v.attivo ? 'verde' : 'grigio'}>{v.attivo ? 'Attivo' : 'Spento'}</Badge>}>
-        <p className="muted small" style={{ marginTop: 0 }}>Porta in Nautilus tutto quello che succede su Nyxa: le aziende e le loro fatture (in bozza, da emettere elettronicamente da qui), gli abbonati privati, i pagamenti online, le richieste di assistenza. Da Nautilus mandi i solleciti di pagamento e le mail alla mailing list.</p>
+        <p className="muted small" style={{ marginTop: 0 }}>Porta in Nautilus tutto quello che succede su Nyxa: le aziende e le loro fatture (che poi partono per lo SdI), gli abbonati privati, i pagamenti online, le richieste di assistenza. Da Nautilus mandi i solleciti di pagamento e le mail alla mailing list.</p>
         <div className="form-grid">
           <div className="c12"><Spunta label="Connettore attivo" checked={v.attivo} onChange={(x) => set('attivo', x)} disabled={!admin} /></div>
           <Campo label="Indirizzo di Nyxa" className="c6" hint="Quello del sito: Nautilus usa le API del pannello admin, in uscita su HTTPS"><Input value={v.url || ''} onChange={(e) => set('url', e.target.value)} placeholder="https://www.nyxa.it" disabled={!admin} /></Campo>
@@ -364,11 +446,12 @@ function Nyxa() {
           <div className="sezione-form">Cosa sincronizzare</div>
           <div className="c12 col">
             <Spunta label="Importa le aziende come clienti (completa solo i campi vuoti di quelli già presenti)" checked={v.importa_aziende !== false} onChange={(x) => set('importa_aziende', x)} disabled={!admin} />
-            <Spunta label="Importa le fatture come bozze da emettere" checked={v.importa_fatture !== false} onChange={(x) => set('importa_fatture', x)} disabled={!admin} />
+            <Spunta label="Importa le fatture (in bozza; con Sibill attivo le complete si emettono da sole)" checked={v.importa_fatture !== false} onChange={(x) => set('importa_fatture', x)} disabled={!admin} />
             <Spunta label="Importa gli abbonati privati (chi paga o deve pagare; gli account gratuiti no)" checked={v.importa_privati !== false} onChange={(x) => set('importa_privati', x)} disabled={!admin} />
-            <Spunta label="Importa i pagamenti online (Revolut Pay) nel registro" checked={v.importa_pagamenti !== false} onChange={(x) => set('importa_pagamenti', x)} disabled={!admin} />
+            <Spunta label="Importa i pagamenti online (Stripe) nel registro" checked={v.importa_pagamenti !== false} onChange={(x) => set('importa_pagamenti', x)} disabled={!admin} />
             <Spunta label="Quando una fattura è pagata online su Nyxa, segnala incassata anche qui" checked={v.incassa_da_nyxa !== false} onChange={(x) => set('incassa_da_nyxa', x)} disabled={!admin} />
-            <Spunta label="Quando una fattura è incassata in Nautilus, segnala pagata anche in Nyxa" checked={!!v.segna_pagate} onChange={(x) => set('segna_pagate', x)} disabled={!admin} />
+            <Spunta label="Quando una fattura è incassata in Nautilus, segnala pagata anche in Nyxa (attiva il servizio di chi paga con bonifico)" checked={!!v.segna_pagate} onChange={(x) => set('segna_pagate', x)} disabled={!admin} />
+            <Spunta label="Manda al cliente la fattura da pagare con bonifico appena emessa, con IBAN e scadenza" checked={v.manda_fatture !== false} onChange={(x) => set('manda_fatture', x)} disabled={!admin} />
             <Spunta label="Rimanda a Nyxa P.IVA, indirizzo, codice destinatario e PEC completati qui" checked={v.rimanda_dati_fiscali !== false} onChange={(x) => set('rimanda_dati_fiscali', x)} disabled={!admin} />
 <Spunta label="Importa i contratti delle aziende tra gli abbonamenti (ricavo ricorrente, cassa, termini di disdetta)" checked={v.importa_contratti !== false} onChange={(x) => set('importa_contratti', x)} disabled={!admin} />
                         <Spunta label="Importa le richieste di assistenza come ticket" checked={v.importa_ticket !== false} onChange={(x) => set('importa_ticket', x)} disabled={!admin} />
@@ -376,7 +459,7 @@ function Nyxa() {
           </div>
           <Campo label="Privati cancellati su Nyxa: riduci i dati dopo (giorni)" className="c4" hint="Restano nome, codice fiscale e indirizzo per i documenti fiscali; contatti, note e referenti si cancellano. 0 = mai."><Input type="number" min="0" max="3650" value={v.riduci_dati_dopo_giorni ?? 30} onChange={(e) => set('riduci_dati_dopo_giorni', Number(e.target.value))} disabled={!admin} /></Campo>
           <Campo label="Aliquota IVA delle fatture importate %" className="c4"><Input type="number" value={v.aliquota_perc ?? 22} onChange={(e) => set('aliquota_perc', Number(e.target.value))} disabled={!admin} /></Campo>
-          <Campo label="Sincronizzazione automatica" className="c4"><Scelta opzioni={[[0, 'Solo a mano'], [15, 'Ogni 15 minuti'], [60, 'Ogni ora'], [360, 'Ogni 6 ore']]} value={v.sync_automatico_minuti || 0} onChange={(e) => set('sync_automatico_minuti', Number(e.target.value))} disabled={!admin} /></Campo>
+          <Campo label="Sincronizzazione automatica" className="c4"><Scelta opzioni={[[0, 'Solo a mano'], [15, 'Ogni 15 minuti'], [60, 'Ogni ora'], [360, 'Ogni 6 ore']]} value={v.sync_automatico_minuti ?? 15} onChange={(e) => set('sync_automatico_minuti', Number(e.target.value))} disabled={!admin} /></Campo>
           <div className="c4" style={{ alignSelf: 'end' }}><span className="small muted">Ultima: {v.ultimo_sync ? dataOra(v.ultimo_sync) : 'mai'}</span></div>
         </div>
         <div className="mt small muted">
@@ -384,7 +467,7 @@ function Nyxa() {
           {' '}<code>billing.manage</code> per i solleciti e per segnare le pagate · <code>support.manage</code> per l'assistenza · <code>campaigns.manage</code> per la mailing list.
         </div>
         {prova && <div className="mt">{prova.ok ? <Avviso tipo="verde">Collegato come <b>{prova.profilo}</b>.{prova.permessi?.length ? ` Permessi: ${prova.permessi.join(', ')}.` : ''}</Avviso> : <Avviso tipo="rosso">{prova.errore}</Avviso>}</div>}
-        {esito && <div className="mt"><Avviso tipo={esito.errori?.length ? 'ambra' : 'verde'}>Aziende lette {esito.aziende.lette}: {esito.aziende.nuove} nuove, {esito.aziende.aggiornate} aggiornate · fatture lette {esito.fatture.lette}, importate {esito.fatture.importate}{esito.privati ? ` · privati ${esito.privati.nuovi} nuovi, ${esito.privati.aggiornati} aggiornati` : ''}{esito.pagamenti ? ` · pagamenti nuovi ${esito.pagamenti.nuovi}` : ''}{esito.incassate ? ` · ${esito.incassate} fatture incassate` : ''}{esito.ticket ? ` · ticket nuovi ${esito.ticket.nuovi}` : ''}{esito.pagate ? ` · ${esito.pagate} segnate pagate in Nyxa` : ''}{esito.dati_fiscali ? ` · dati fiscali di ${esito.dati_fiscali} aziende inviati a Nyxa` : ''}{esito.contratti ? ` · contratti aziende ${esito.contratti.aggiornati}` : ''}{esito.privati?.cancellati ? ` · ${esito.privati.cancellati} privati cancellati su Nyxa` : ''}{esito.privati?.dati_ridotti ? ` · dati ridotti per ${esito.privati.dati_ridotti}` : ''}{esito.errori?.length > 0 && <div className="small">{esito.errori.join(' · ')}</div>}</Avviso></div>}
+        {esito && <div className="mt"><Avviso tipo={esito.errori?.length ? 'ambra' : 'verde'}>Aziende lette {esito.aziende.lette}: {esito.aziende.nuove} nuove, {esito.aziende.aggiornate} aggiornate · fatture lette {esito.fatture.lette}, importate {esito.fatture.importate}{esito.privati ? ` · privati ${esito.privati.nuovi} nuovi, ${esito.privati.aggiornati} aggiornati` : ''}{esito.pagamenti ? ` · pagamenti nuovi ${esito.pagamenti.nuovi}` : ''}{esito.incassate ? ` · ${esito.incassate} fatture incassate` : ''}{esito.ticket ? ` · ticket nuovi ${esito.ticket.nuovi}` : ''}{esito.pagate ? ` · ${esito.pagate} segnate pagate in Nyxa` : ''}${esito.mandate ? ` · ${esito.mandate} fatture mandate ai clienti` : ''}{esito.dati_fiscali ? ` · dati fiscali di ${esito.dati_fiscali} aziende inviati a Nyxa` : ''}{esito.contratti ? ` · contratti aziende ${esito.contratti.aggiornati}` : ''}{esito.privati?.cancellati ? ` · ${esito.privati.cancellati} privati cancellati su Nyxa` : ''}{esito.privati?.dati_ridotti ? ` · dati ridotti per ${esito.privati.dati_ridotti}` : ''}{esito.errori?.length > 0 && <div className="small">{esito.errori.join(' · ')}</div>}</Avviso></div>}
       </Card>
       <div className="row">
         <div className="grow" />
@@ -418,6 +501,9 @@ function Email() {
           <Campo label="Password" className="c6" hint={v.password_impostata ? 'Già salvata (cifrata)' : ''}><Input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder={v.password_impostata ? '•••••••• salvata' : ''} autoComplete="new-password" /></Campo>
           <Campo label="Mittente" className="c12" hint="Es. Rossi S.r.l. <amministrazione@rossi.it>"><Input value={v.mittente} onChange={set('mittente')} /></Campo>
           <Campo label="Firma" className="c12"><Area rows={3} value={v.firma} onChange={set('firma')} /></Campo>
+          <div className="sezione-form">Avvisi per te</div>
+          <div className="c12"><Spunta label="Mandami un riepilogo quando qualcosa si ferma (al massimo uno al giorno)" checked={v.avvisi !== false} onChange={(x) => setV({ ...v, avvisi: x })} /></div>
+          <Campo label="A chi" className="c6" hint="Vuoto = l'email dell'azienda"><Input type="email" value={v.avvisi_a || ''} onChange={set('avvisi_a')} disabled={v.avvisi === false} /></Campo>
         </div>
       </Card>
       <div className="row">
@@ -525,32 +611,35 @@ function Appuntamenti() {
 function Utenti() {
   const { utente } = useApp();
   const { dati, ricarica } = useDati('/utenti');
-  const { dati: cons } = useDati('/consulenti');
   const [form, setForm] = useState(null);
   return (
     <>
-      <Card titolo="Utenti" icona="clienti" pad={false} azioni={<Btn sm v="primario" icona="piu" onClick={() => setForm({ username: '', nome: '', email: '', ruolo: 'ufficio', consulente_id: '', password: '' })}>Utente</Btn>}>
+      <Card titolo="Utenti" icona="clienti" pad={false} azioni={<Btn sm v="primario" icona="piu" onClick={() => setForm({ username: '', nome: '', email: '' })}>Utente</Btn>}>
         {!dati ? <Caricamento /> : (
-          <table className="tabella"><thead><tr><th>Utente</th><th>Ruolo</th><th>Consulente</th><th>Ultimo accesso</th><th /></tr></thead><tbody>
-            {dati.map((u) => <tr key={u.id} className="cliccabile" onClick={() => setForm(u)} style={{ opacity: u.attivo ? 1 : 0.5 }}><td><b>{u.nome || u.username}</b> <span className="muted small">@{u.username}</span>{u.id === utente.id && <> <Badge c="acqua" nodot>Tu</Badge></>}</td><td>{RUOLI[u.ruolo]}</td><td className="small">{cons?.find((c) => c.id === u.consulente_id)?.nome || '—'}</td><td className="small muted">{u.ultimo_accesso ? dataOra(u.ultimo_accesso) : 'mai'}</td><td>{!u.attivo && <Badge>Disattivato</Badge>}</td></tr>)}
+          <table className="tabella"><thead><tr><th>Utente</th><th>Accesso</th><th>Ultimo accesso</th><th /></tr></thead><tbody>
+            {dati.map((u) => <tr key={u.id} className="cliccabile" onClick={() => setForm(u)} style={{ opacity: u.attivo ? 1 : 0.5 }}><td><b>{u.nome || u.username}</b> <span className="muted small">@{u.username}</span>{u.id === utente.id && <> <Badge c="acqua" nodot>Tu</Badge></>}</td><td className="small">{u.accessi.filter((a) => a.ruolo).map((a) => <div key={a.azienda_id}>{u.accessi.length > 1 && `${a.azienda}: `}{RUOLI[a.ruolo]}</div>)}</td><td className="small muted">{u.ultimo_accesso ? dataOra(u.ultimo_accesso) : 'mai'}</td><td>{!u.attivo && <Badge>Disattivato</Badge>}</td></tr>)}
           </tbody></table>
         )}
       </Card>
-      <div className="small muted">Amministratore: tutto. Ufficio: tutto tranne utenti, posta e backup. Consulente: solo i propri clienti e appuntamenti, niente fatturazione.</div>
-      {form && <UtenteForm u={form} cons={cons || []} onChiudi={() => setForm(null)} onFatto={() => { setForm(null); ricarica(); }} />}
+      <div className="small muted">Amministratore: tutto. Ufficio: tutto tranne utenti, posta e backup. Consulente (venditore): solo i propri clienti, appuntamenti e trattative, niente fatturazione. Un amministratore della società principale entra in tutte le società.</div>
+      {form && <UtenteForm u={form} onChiudi={() => setForm(null)} onFatto={() => { setForm(null); ricarica(); }} />}
     </>
   );
 }
 
-function UtenteForm({ u, cons, onChiudi, onFatto }) {
-  const { ha } = useApp();
-  const [v, setV] = useState({ ...u, consulente_id: u.consulente_id ?? '', attivo: u.id ? !!u.attivo : true });
+function UtenteForm({ u, onChiudi, onFatto }) {
+  const { aziende, aziendaId } = useApp();
+  const [acc, setAcc] = useState(u.accessi || aziende.map((a) => ({ azienda_id: a.id, azienda: a.nome, ruolo: a.id === aziendaId ? 'ufficio' : '', consulente_id: null })));
+  const capo = acc.some((a) => a.azienda_id === 1 && a.ruolo === 'admin');
+  const cambia = (id, x) => setAcc(acc.map((a) => (a.azienda_id === id ? { ...a, ...x } : a)));
+  const accessi = acc.map((a) => ({ azienda_id: a.azienda_id, ruolo: capo ? 'admin' : a.ruolo, consulente_id: a.consulente_id || null }));
+  const [v, setV] = useState({ ...u, attivo: u.id ? !!u.attivo : true });
   const [pw, setPw] = useState('');
   const [esegui, occupato] = useAzione();
   const set = (k) => (e) => setV({ ...v, [k]: e.target.value });
   const salva = async () => {
-    if (u.id) await esegui(() => put(`/utenti/${u.id}`, { nome: v.nome, email: v.email, ruolo: v.ruolo, consulente_id: v.consulente_id, attivo: v.attivo }), 'Utente salvato');
-    else await esegui(() => post('/utenti', { username: v.username, nome: v.nome, email: v.email, ruolo: v.ruolo, consulente_id: v.consulente_id || null, password: pw }), 'Utente creato: cambierà la password al primo accesso');
+    if (u.id) await esegui(() => put(`/utenti/${u.id}`, { nome: v.nome, email: v.email, accessi, attivo: v.attivo }), 'Utente salvato');
+    else await esegui(() => post('/utenti', { username: v.username, nome: v.nome, email: v.email, accessi, password: pw }), 'Utente creato: cambierà la password al primo accesso');
     onFatto();
   };
   const reimposta = async () => { await esegui(() => post(`/utenti/${u.id}/password`, { nuova: pw }), 'Password reimpostata: andrà cambiata al prossimo accesso'); setPw(''); };
@@ -560,8 +649,7 @@ function UtenteForm({ u, cons, onChiudi, onFatto }) {
         {!u.id && <Campo label="Nome utente" obbl className="c6"><Input value={v.username} onChange={set('username')} required autoFocus /></Campo>}
         <Campo label="Nome" className={u.id ? 'c12' : 'c6'}><Input value={v.nome} onChange={set('nome')} /></Campo>
         <Campo label="Email" className="c6"><Input type="email" value={v.email} onChange={set('email')} /></Campo>
-        <Campo label="Ruolo" className="c6"><Scelta opzioni={RUOLI} value={v.ruolo} onChange={set('ruolo')} /></Campo>
-        {(ha('diretta') || v.ruolo === 'consulente') && <Campo label="È il consulente" className="c12" hint="Collega l'utente alla sua scheda in Rete vendita"><Scelta vuota="— nessuno —" opzioni={cons.map((c) => [c.id, c.nome])} value={v.consulente_id} onChange={set('consulente_id')} /></Campo>}
+        <div className="c12"><b className="small">Accesso{acc.length > 1 ? ' alle società' : ''}</b>{acc.map((a) => <Accesso key={a.azienda_id} a={a} solo={acc.length === 1} forzato={capo && a.azienda_id !== 1} onChange={(x) => cambia(a.azienda_id, x)} />)}</div>
         {!u.id && <Campo label="Password provvisoria" obbl className="c12" hint="Almeno 8 caratteri: la cambierà al primo accesso"><Input type="text" value={pw} onChange={(e) => setPw(e.target.value)} required minLength={8} autoComplete="off" /></Campo>}
         {u.id && <>
           <div className="c12"><Spunta label="Attivo (può accedere)" checked={v.attivo} onChange={(x) => setV({ ...v, attivo: x })} /></div>
@@ -569,6 +657,47 @@ function UtenteForm({ u, cons, onChiudi, onFatto }) {
         </>}
       </div>
     </Modale>
+  );
+}
+
+/** Ruolo in una società; per un venditore anche la sua scheda in quella società. */
+function Accesso({ a, solo, forzato, onChange }) {
+  const { dati: cons } = useDati(a.ruolo === 'consulente' ? `/aziende/${a.azienda_id}/consulenti` : null);
+  return (
+    <div className="row mt">
+      {!solo && <span className="grow">{a.azienda}</span>}
+      <Scelta aria-label={`Ruolo in ${a.azienda}`} {...(solo ? {} : { vuota: 'Nessun accesso' })} opzioni={RUOLI} value={forzato ? 'admin' : a.ruolo} disabled={forzato} onChange={(e) => onChange({ ruolo: e.target.value })} style={{ width: 170 }} />
+      {a.ruolo === 'consulente' && !forzato && <Scelta aria-label="Scheda del venditore" vuota={cons && !cons.length ? 'Aggiungilo prima in Rete vendita' : 'La sua scheda…'} opzioni={(cons || []).map((c) => [c.id, c.nome])} value={a.consulente_id || ''} onChange={(e) => onChange({ consulente_id: Number(e.target.value) || null })} style={{ width: 200 }} />}
+    </div>
+  );
+}
+
+function Societa() {
+  const { aziendaId, cambiaAzienda, ricaricaStato } = useApp();
+  const { dati, ricarica } = useDati('/aziende');
+  const [nuova, setNuova] = useState(null);
+  const [esegui, occupato] = useAzione();
+  const conferma = useConferma();
+  const cambia = async (a, x, msg) => { await esegui(() => put(`/aziende/${a.id}`, x), msg); ricarica(); ricaricaStato(); };
+  const archivia = async (a) => { if (await conferma(`Archiviare ${a.nome}? I dati restano, ma non ci si lavora più finché non la riattivi.`, { ok: 'Archivia' })) await cambia(a, { attiva: false }, 'Società archiviata'); };
+  const crea = async () => { const a = await esegui(() => post('/aziende', nuova), 'Società creata'); setNuova(null); cambiaAzienda(a.id); };
+  return (
+    <>
+      <Card titolo="Le tue società" icona="cartella" pad={false} azioni={<Btn sm v="primario" icona="piu" onClick={() => setNuova({ nome: '', canali: ['trattative'] })}>Società</Btn>}>
+        {!dati ? <Caricamento /> : <table className="tabella"><tbody>{dati.map((a) => (
+          <tr key={a.id} style={{ opacity: a.attiva ? 1 : 0.5 }}>
+            <td style={{ width: 50 }}><input type="color" aria-label={`Colore di ${a.nome}`} value={a.colore} onChange={(e) => cambia(a, { colore: e.target.value })} style={{ width: 28, height: 28, border: 0, background: 'none', padding: 0 }} /></td>
+            <td><b>{a.nome}</b>{a.principale && <> <Badge c="acqua" nodot>Principale</Badge></>}{!a.attiva && <> <Badge>Archiviata</Badge></>}</td>
+            <td className="right">{a.attiva && a.id !== aziendaId && <Btn sm onClick={() => cambiaAzienda(a.id)}>Apri</Btn>} {!a.principale && a.id !== aziendaId && <Btn sm v="ghost" disabled={occupato} onClick={() => (a.attiva ? archivia(a) : cambia(a, { attiva: true }, 'Società riattivata'))}>{a.attiva ? 'Archivia' : 'Riattiva'}</Btn>}</td>
+          </tr>
+        ))}</tbody></table>}
+      </Card>
+      <div className="small muted">Ogni società ha clienti, fatture, numerazione, conti e collegamenti propri. Partita IVA e dati si compilano in Azienda, dopo averla aperta.</div>
+      {nuova && <Modale titolo="Nuova società" onChiudi={() => setNuova(null)} onInvia={crea} piede={<><Btn onClick={() => setNuova(null)}>Annulla</Btn><button className="btn primario" disabled={occupato || !nuova.nome.trim() || !nuova.canali.length}>Crea e apri</button></>}>
+        <Campo label="Ragione sociale" obbl><Input value={nuova.nome} onChange={(e) => setNuova({ ...nuova, nome: e.target.value })} autoFocus /></Campo>
+        <div className="field mt"><span>Come vende?</span><SceltaCanali valore={nuova.canali} onChange={(c) => setNuova({ ...nuova, canali: c })} /></div>
+      </Modale>}
+    </>
   );
 }
 
@@ -586,9 +715,9 @@ function Manutenzione() {
   return (
     <>
       <Card titolo="Backup" icona="scudo">
-        <p className="muted small" style={{ marginTop: 0 }}>Tutti i dati di Nautilus stanno in un solo file. Scarica una copia di sicurezza ogni tanto e tienila su un disco esterno o in cloud.</p>
+        <p className="muted small" style={{ marginTop: 0 }}>Tutti i dati stanno in un file per ogni società. Con più società scarichi un unico ZIP. Scarica una copia di sicurezza ogni tanto e tienila su un disco esterno o in cloud.</p>
         <Btn v="primario" icona="scarica" onClick={() => scarica('/backup')}>Scarica il backup</Btn>
-        <div className="small muted mt">Per ripristinare: chiudi Nautilus, sostituisci <span className="mono">dati\nautilus.db</span> con il backup, riavvia.</div>
+        <div className="small muted mt">Per ripristinare: chiudi Nautilus, sostituisci <span className="mono">dati\nautilus.db</span> con il backup (dallo ZIP anche la cartella <span className="mono">aziende</span>), riavvia.</div>
       </Card>
       <Card titolo="Importa dal vecchio SimpCRM" icona="carica">
         <p className="muted small" style={{ marginTop: 0 }}>Scegli il file <span className="mono">appointments.db</span> del vecchio gestionale.</p>

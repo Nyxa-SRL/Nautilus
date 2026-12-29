@@ -12,24 +12,25 @@ function config() {
 function salvaConfig(input) {
   const att = db.getSetting('email', {});
   const next = { ...att };
-  for (const k of ['host', 'porta', 'sicuro', 'utente', 'mittente', 'firma']) if (input[k] !== undefined) next[k] = input[k];
+  for (const k of ['host', 'porta', 'sicuro', 'utente', 'mittente', 'firma', 'avvisi', 'avvisi_a']) if (input[k] !== undefined) next[k] = input[k];
+  if (next.avvisi_a && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next.avvisi_a)) throw errore(400, 'Indirizzo per gli avvisi non valido');
   if (input.password) next.password = cifra(input.password);
   db.setSetting('email', next);
   return pubblica();
 }
 const pubblica = () => { const c = db.getSetting('email', {}); return { ...c, password: undefined, password_impostata: !!c.password }; };
 
-let trasporto = null;
-let firmaTrasporto = '';
+const stato = db.perAzienda(() => ({ trasporto: null, firma: '' })); // ogni società ha il suo server di posta
 function getTrasporto() {
   const c = config();
   if (!c.host) throw errore(400, 'Configura il server di posta in Impostazioni → Email');
   const firma = JSON.stringify([c.host, c.porta, c.sicuro, c.utente, c.password]);
-  if (!trasporto || firma !== firmaTrasporto) {
-    trasporto = nodemailer.createTransport({ host: c.host, port: Number(c.porta) || 587, secure: !!c.sicuro, auth: c.utente ? { user: c.utente, pass: c.password } : undefined });
-    firmaTrasporto = firma;
+  const s = stato();
+  if (!s.trasporto || firma !== s.firma) {
+    s.trasporto = nodemailer.createTransport({ host: c.host, port: Number(c.porta) || 587, secure: !!c.sicuro, auth: c.utente ? { user: c.utente, pass: c.password } : undefined });
+    s.firma = firma;
   }
-  return { t: trasporto, c };
+  return { t: s.trasporto, c };
 }
 
 async function invia({ a, oggetto, testo, allegati = [] }) {

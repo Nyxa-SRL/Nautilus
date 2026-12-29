@@ -1,4 +1,4 @@
-// Ricezione: fatture dei fornitori (XML/P7M), ricevute SdI, esportazioni di Easyfatt e anagrafiche CSV.
+// Ricezione: fatture dei fornitori (XML/P7M), ricevute SdI, anagrafiche CSV. Con Sibill le prime due arrivano da sole.
 import React, { useState } from 'react';
 import Icona from '../icone.jsx';
 import { Avviso, Badge, Btn, Campo, Caricamento, Input, Modale, Rilascio, Scelta, Tabs, Testata, Vuoto, useApp, useAzione, useDati } from '../ui.jsx';
@@ -14,7 +14,7 @@ export default function Ricezione({ query = {} }) {
   const { dati: libere } = useDati('/notifiche-sdi?libere=1');
   return (
     <>
-      <Testata titolo="Ricezione e SdI" sotto="Fatture dei fornitori, ricevute dello SdI e file da Easyfatt" />
+      <Testata titolo="Ricezione e SdI" sotto="Fatture dei fornitori, ricevute dello SdI, file da caricare" />
       <Carica />
       <div className="mb"><Tabs valore={tab} onChange={setTab} voci={[['ricevute', 'Fatture ricevute'], ['notifiche', 'Ricevute SdI', libere?.length || null]]} /></div>
       {tab === 'ricevute' ? <FattureRicevute /> : <Notifiche />}
@@ -26,28 +26,26 @@ function Carica() {
   const { toast } = useApp();
   const [esiti, setEsiti] = useState(null);
   const [occupato, setOccupato] = useState(false);
-  const { dati: imp } = useDati('/impostazioni');
-  const cartelle = [imp?.easyfatt?.cartella_scambio, imp?.easyfatt?.cartella_ricevute].filter(Boolean);
+  const { dati: sib, ricarica } = useDati('/sibill');
   const invia = async (files) => {
     setOccupato(true);
     try { setEsiti(await post('/ricezione/carica', { files: await fileInBase64(files) })); window.dispatchEvent(new Event('nautilus:ricevuto')); } catch (e) { toast(e.message, 'errore'); } finally { setOccupato(false); }
   };
   const leggi = async () => {
     setOccupato(true);
-    try { const r = await post('/ricezione/cartelle'); setEsiti(r); if (!r.length) toast('Nessun file nuovo nelle cartelle'); window.dispatchEvent(new Event('nautilus:ricevuto')); } catch (e) { toast(e.message, 'errore'); } finally { setOccupato(false); }
+    try { const r = await post('/sdi/giro'); toast(r.errori.length ? r.errori[0] : r.importate ? `${r.importate} fatture nuove` : 'Nessuna fattura nuova', r.errori.length ? 'errore' : undefined); ricarica(); window.dispatchEvent(new Event('nautilus:ricevuto')); } catch (e) { toast(e.message, 'errore'); } finally { setOccupato(false); }
   };
   return (
     <div className="grid g-side mb">
-      <Rilascio onFile={invia} accetta=".xml,.p7m,.csv,.DefXml,.defxml">
+      <Rilascio onFile={invia} accetta=".xml,.p7m,.csv">
         {occupato ? <span className="spinner" /> : <Icona n="carica" s={28} />}
         <b>Trascina qui i file, o clicca per sceglierli</b>
-        <span className="small muted">Fatture XML o firmate .p7m dei fornitori · ricevute SdI (RC, NS, MC…) · esportazioni Easyfatt-XML · anagrafica clienti CSV di Easyfatt</span>
+        <span className="small muted">Fatture XML o firmate .p7m dei fornitori · ricevute SdI (RC, NS, MC…) · anagrafica clienti in CSV</span>
       </Rilascio>
       <div className="card card-pad col">
-        <b className="row"><Icona n="cartella" s={17} />Cartelle di Easyfatt</b>
-        {cartelle.length ? <div className="small muted">{cartelle.map((c) => <div key={c} className="mono ellipsis" title={c}>{c}</div>)}</div> : <div className="small muted">Nessuna cartella impostata. <a href="#/impostazioni/easyfatt">Impostale</a> per leggere i file senza trascinarli.</div>}
-        <Btn icona="aggiorna" onClick={leggi} disabled={occupato || !cartelle.length}>Leggi i file nuovi</Btn>
-        {imp?.easyfatt?.controllo_automatico_minuti > 0 && <span className="tiny faint">Controllo automatico ogni {imp.easyfatt.controllo_automatico_minuti} minuti</span>}
+        <b className="row"><Icona n="collega" s={17} />Da Sibill</b>
+        {sib?.attivo && sib.scarica_passive !== false ? <div className="small muted">Le fatture dei fornitori arrivano da sole{sib.sync_automatico_minuti > 0 ? `, ogni ${sib.sync_automatico_minuti} minuti` : ' quando premi il pulsante'}.{sib.ultimo_giro && <> Ultimo controllo {dataOra(sib.ultimo_giro)}.</>}</div> : <div className="small muted">Collega <a href="#/impostazioni/sibill">Sibill</a> per ricevere le fatture dei fornitori senza caricarle a mano.</div>}
+        <Btn icona="aggiorna" onClick={leggi} disabled={occupato || !sib?.attivo}>Controlla ora</Btn>
       </div>
       {esiti && (
         <div className="card" style={{ gridColumn: '1 / -1' }}>
@@ -83,7 +81,7 @@ function FattureRicevute() {
         <Btn icona="scarica" onClick={() => scarica(`/report/acquisti.csv?dal=${f.dal}&al=${f.al}`)}>Registro acquisti CSV</Btn>
       </div>
       <div className="card">
-        {caricamento && !dati ? <Caricamento /> : !dati?.length ? <Vuoto icona="ricevute" titolo="Nessuna fattura ricevuta">Trascina qui sopra gli XML scaricati dal cassetto fiscale o da Easyfatt.</Vuoto> : (
+        {caricamento && !dati ? <Caricamento /> : !dati?.length ? <Vuoto icona="ricevute" titolo="Nessuna fattura ricevuta">Trascina qui sopra gli XML scaricati dal cassetto fiscale, o collega Sibill per riceverle da sole.</Vuoto> : (
           <table className="tabella"><thead><tr><th>Fornitore</th><th>Documento</th><th>Data</th><th>Categoria</th><th className="num">Imponibile</th><th className="num">Totale</th><th className="num">Da pagare</th><th /></tr></thead><tbody>
             {dati.map((x) => (
               <tr key={x.id} className="cliccabile" onClick={() => setApri(x.id)}>

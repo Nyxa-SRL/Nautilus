@@ -21,7 +21,7 @@ export default function Clienti({ query = {} }) {
   return (
     <>
       <Testata titolo="Clienti" sotto={dati ? `${dati.totale} in anagrafica` : ' '}>
-        {staff && <Btn icona="scarica" onClick={() => scarica(`/clienti/export.csv?${qs}`, 'clienti.csv')}>CSV per Easyfatt</Btn>}
+        {staff && <Btn icona="scarica" onClick={() => scarica(`/clienti/export.csv?${qs}`, 'clienti.csv')}>Esporta CSV</Btn>}
         <Btn v="primario" icona="piu" onClick={() => setNuovo(true)}>Nuovo cliente</Btn>
       </Testata>
       <div className="filtri">
@@ -35,7 +35,7 @@ export default function Clienti({ query = {} }) {
       </div>
       <div className="card">
         {caricamento && !dati ? <Caricamento /> : !dati?.clienti.length ? (
-          <Vuoto icona="clienti" titolo="Nessun cliente">{f.q ? 'Nessun risultato per questa ricerca.' : 'Aggiungi il primo cliente o importa l\'anagrafica da Easyfatt (Ricezione).'}</Vuoto>
+          <Vuoto icona="clienti" titolo="Nessun cliente">{f.q ? 'Nessun risultato per questa ricerca.' : 'Aggiungi il primo cliente o importa un\'anagrafica in CSV (Ricezione).'}</Vuoto>
         ) : (
           <table className="tabella">
             <thead><tr><th>Cliente</th><th>Contatti</th><th>Stato</th>{diretta && <th>Consulente</th>}{staff && <th className="num">Fatturato</th>}<th>Ultimo contatto</th></tr></thead>

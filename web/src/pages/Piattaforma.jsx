@@ -8,6 +8,7 @@ import { del, get, post, put, salvaTesto } from '../api.js';
 import { data, dataOra, euro, numero } from '../formato.js';
 import AziendaNyxa, { NX, SALUTE, StatoAzienda, pct } from './AziendaNyxa.jsx';
 import PrivatoNyxa, { NuovoPrivato } from './PrivatoNyxa.jsx';
+import Rivenditori from './Rivenditori.jsx';
 import { PIANI, STATI_ABB } from './Abbonamenti.jsx';
 
 const enc = encodeURIComponent;
@@ -58,12 +59,13 @@ function Panoramica() {
   if (r.every((x) => !x)) return <Avviso tipo="ambra">Nyxa non risponde. Controlla il collegamento in <a href="#/impostazioni/nyxa">Impostazioni → Nyxa</a>.</Avviso>;
   const l1 = m?.livello1 || {};
   const l2 = m?.livello2 || {};
-  const problemi = (az || []).filter((a) => a.paymentHealth && a.paymentHealth.level !== 'regular' && !a.isDemo);
-  const sospese = (az || []).filter((a) => a.suspension && !a.suspension.endedAt);
+  const vere = (az || []).filter((a) => !a.poolOf); // i clienti finali di un partner stanno sotto il partner
+  const problemi = vere.filter((a) => a.paymentHealth && a.paymentHealth.level !== 'regular' && !a.isDemo);
+  const sospese = vere.filter((a) => a.suspension && !a.suspension.endedAt);
   return (
     <>
       <div className="grid g4 mb">
-        <div className="card kpi"><div className="etich">Aziende e istituti</div><div className="val">{g?.companyCount ?? '—'}</div><div className="sotto">{sospese.length ? `${sospese.length} sospese` : 'nessuna sospesa'}</div></div>
+        <div className="card kpi"><div className="etich">Aziende e istituti</div><div className="val">{az ? vere.length : g?.companyCount ?? '—'}</div><div className="sotto">{sospese.length ? `${sospese.length} sospese` : 'nessuna sospesa'}</div></div>
         <div className="card kpi"><div className="etich">Persone protette</div><div className="val">{g ? numero(g.employeeCount, 0) : '—'}</div><div className="sotto">nelle aziende</div></div>
         <div className="card kpi"><div className="etich">Punteggio di sicurezza</div><div className="val">{sc?.score ?? '—'}<span className="muted" style={{ fontSize: 16 }}>/100</span></div><div className="sotto">media della piattaforma</div></div>
         <div className="card kpi"><div className="etich">Da fatturare</div><div className={`val ${bp?.totals?.toInvoice ? 'avviso' : ''}`}>{bp?.totals?.toInvoice ?? '—'}</div><div className="sotto">{bp ? `mesi chiusi · ${bp.label}: ${euro(bp.totals.total)}` : ' '}</div></div>
@@ -122,7 +124,7 @@ function Aziende() {
   if (!dati) return caricamento ? <Caricamento /> : null;
   const qq = q.trim().toLowerCase();
   const perNyxa = Object.fromEntries((clienti?.clienti || []).filter((c) => c.nyxa_id).map((c) => [c.nyxa_id, c.id]));
-  const lista = dati.filter((a) => !qq || `${a.name} ${a.contactEmail}`.toLowerCase().includes(qq)).sort((x, y) => String(x.name).localeCompare(String(y.name)));
+  const lista = dati.filter((a) => !a.poolOf && (!qq || `${a.name} ${a.contactEmail}`.toLowerCase().includes(qq))).sort((x, y) => String(x.name).localeCompare(String(y.name)));
   return (
     <div className="card">
       <div className="filtri" style={{ padding: '12px 14px 0' }}>
@@ -134,7 +136,7 @@ function Aziende() {
           <thead><tr><th>Azienda</th><th>Stato</th><th>Pagamenti</th><th className="num">Soddisfazione</th><th>Dal</th><th /></tr></thead>
           <tbody>{lista.map((a) => (
             <tr key={a.id} className="cliccabile" onClick={() => vai(`/piattaforma/aziende/${a.id}`)}>
-              <td><b>{a.name}</b>{a.kind === 'school' && <Badge c="viola" nodot> istituto</Badge>}<div className="tiny muted">{a.contactEmail || '—'}</div></td>
+              <td><b>{a.name}</b>{a.kind === 'school' && <Badge c="viola" nodot> istituto</Badge>}{a.partner?.enabled && <> <Badge c="acqua" nodot>Partner</Badge></>}<div className="tiny muted">{a.contactEmail || '—'}</div></td>
               <td><StatoAzienda a={a} /></td>
               <td>{a.paymentHealth ? <Badge c={SALUTE[a.paymentHealth.level]}>{a.paymentHealth.label}</Badge> : '—'}</td>
               <td className="num">{a.satisfactionScore != null ? `${a.satisfactionScore}/100` : '—'}</td>
@@ -151,10 +153,13 @@ function Aziende() {
 function PaginaAzienda({ cid }) {
   const { dati: a } = useDati(NX(`/companies/${enc(cid)}`));
   const { dati: cl } = useDati(`/clienti?limite=5&nyxa_id=${enc(cid)}`);
+  // I clienti finali di un partner stanno su Nyxa in un'azienda d'appoggio: qui si apre sempre il partner.
+  useEffect(() => { if (a?.poolOf) window.location.replace(`#/piattaforma/aziende/${a.poolOf}`); }, [a?.poolOf]);
+  if (a?.poolOf) return <Caricamento />;
   const cliente = cl?.clienti?.find((c) => c.nyxa_id === cid);
   return (
     <>
-      <Testata titolo={a?.name || 'Azienda'} crumb={<a href="#/piattaforma/aziende">Piattaforma · Aziende</a>} sotto={a?.contactEmail}>
+      <Testata titolo={a?.partner?.enabled ? `${a.name} · Partner` : a?.name || 'Azienda'} crumb={<a href="#/piattaforma/aziende">Piattaforma · Aziende</a>} sotto={a?.contactEmail}>
         {cliente && <Btn icona="clienti" onClick={() => vai(`/clienti/${cliente.id}`)}>Scheda cliente</Btn>}
       </Testata>
       <AziendaNyxa cid={cid} />
@@ -422,81 +427,6 @@ function DettaglioCodice({ c, onChiudi }) {
           <tbody>{usi.map((x, i) => <tr key={i}><td>{x.subject ? <><b>{x.subject.name || x.subject.email}</b>{x.subject.name && <div className="tiny muted">{x.subject.email}</div>}</> : <span className="faint">account eliminato</span>}</td><td className="small">{PIANI[x.plan] || x.plan || ''}</td><td className="small nowrap">{dataOra(x.at)}</td></tr>)}</tbody>
         </table>
       )}
-    </Modale>
-  );
-}
-
-// ── Rivenditori ──────────────────────────────────────────────────────────────
-function Rivenditori() {
-  const { dati, caricamento, ricarica } = useDati(NX('/resellers'));
-  const { admin } = useApp();
-  const [scheda, setScheda] = useState(null);
-  const [riepilogo, setRiepilogo] = useState(null);
-  if (!dati) return caricamento ? <Caricamento /> : null;
-  return (
-    <div className="card">
-      <div className="card-head"><h3><Icona n="rete" s={16} /> Rivenditori</h3>{admin && <Btn sm v="primario" icona="piu" onClick={() => setScheda({})}>Nuovo rivenditore</Btn>}</div>
-      {!dati.length ? <Vuoto icona="rete" titolo="Nessun rivenditore">Chi porta abbonati privati con il suo codice e prende una provvigione sugli incassi.</Vuoto> : (
-        <table className="tabella">
-          <thead><tr><th>Rivenditore</th><th>Codice</th><th className="num">Provvigione</th><th className="num">Clienti attivi</th><th className="num">Incassato</th><th className="num">Provvigioni</th><th /></tr></thead>
-          <tbody>{dati.map((r) => (
-            <tr key={r.id} className="cliccabile" onClick={() => setRiepilogo(r)}>
-              <td><b>{r.name}</b>{r.active === false && <Badge c="grigio"> non attivo</Badge>}<div className="tiny muted">{r.contactEmail || ''}</div></td>
-              <td><code>{r.code}</code></td>
-              <td className="num">{numero(r.commissionPercent, 1)}%</td>
-              <td className="num">{r.activeCustomers ?? 0}</td>
-              <td className="num">{euro(r.summary?.collected)}</td>
-              <td className="num"><b>{euro(r.summary?.commission)}</b></td>
-              <td onClick={(e) => e.stopPropagation()}>{admin && <Btn sm v="ghost" icona="modifica" onClick={() => setScheda(r)} />}</td>
-            </tr>
-          ))}</tbody>
-        </table>
-      )}
-      {scheda && <SchedaRivenditore r={scheda} onChiudi={(ok) => { setScheda(null); if (ok) ricarica(); }} />}
-      {riepilogo && <RiepilogoRivenditore r={riepilogo} onChiudi={() => setRiepilogo(null)} />}
-    </div>
-  );
-}
-
-function SchedaRivenditore({ r, onChiudi }) {
-  const nuovo = !r.id;
-  const [v, setV] = useState({ name: r.name || '', code: r.code || '', commissionPercent: r.commissionPercent ?? 10, contactEmail: r.contactEmail || '', active: r.active !== false });
-  const [esegui, occupato] = useAzione();
-  const salva = async () => {
-    const body = { name: v.name, commissionPercent: Number(v.commissionPercent), contactEmail: v.contactEmail };
-    if (nuovo) await esegui(() => post(NX('/resellers'), { ...body, code: v.code }), 'Rivenditore creato');
-    else await esegui(() => put(NX(`/resellers/${enc(r.id)}`), { ...body, active: v.active }), 'Rivenditore aggiornato');
-    onChiudi(true);
-  };
-  return (
-    <Modale titolo={nuovo ? 'Nuovo rivenditore' : r.name} onChiudi={() => onChiudi(false)} onInvia={salva}
-      piede={<><Btn onClick={() => onChiudi(false)}>Annulla</Btn><Btn v="primario" type="submit" disabled={occupato || !v.name || (nuovo && !v.code)}>Salva su Nyxa</Btn></>}>
-      <div className="form-grid">
-        <Campo label="Nome" obbl className="c12"><Input value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })} autoFocus /></Campo>
-        <Campo label="Codice" obbl={nuovo} className="c6" hint={nuovo ? '4-30 caratteri: lettere, numeri e -. Non si cambia dopo' : 'Non si cambia'}><Input value={v.code} onChange={(e) => setV({ ...v, code: e.target.value.toUpperCase() })} disabled={!nuovo} /></Campo>
-        <Campo label="Provvigione" className="c6"><div className="row"><Input type="number" min={0} max={100} step="0.5" value={v.commissionPercent} onChange={(e) => setV({ ...v, commissionPercent: e.target.value })} /><span>%</span></div></Campo>
-        <Campo label="Email" className="c12"><Input type="email" value={v.contactEmail} onChange={(e) => setV({ ...v, contactEmail: e.target.value })} /></Campo>
-        {!nuovo && <div className="c12"><Spunta label="Attivo (il codice si può usare)" checked={v.active} onChange={(x) => setV({ ...v, active: x })} /></div>}
-      </div>
-    </Modale>
-  );
-}
-
-function RiepilogoRivenditore({ r, onChiudi }) {
-  const { dati } = useDati(NX(`/resellers/${enc(r.id)}/summary`));
-  const mesi = (dati?.months || []).slice().reverse();
-  return (
-    <Modale titolo={`${r.name}: provvigioni`} larghezza="largo" onChiudi={onChiudi} piede={<Btn onClick={onChiudi}>Chiudi</Btn>}>
-      {!dati ? <Caricamento /> : !mesi.length ? <Vuoto icona="rete">Ancora nessun cliente con questo codice.</Vuoto> : (
-        <table className="tabella">
-          <thead><tr><th>Mese</th><th className="num">Iscritti</th><th className="num">Pagamenti</th><th className="num">Incassato</th><th className="num">Provvigione</th></tr></thead>
-          <tbody>{mesi.map((m) => (
-            <tr key={m.month}><td>{new Date(`${m.month}-15`).toLocaleDateString('it-IT', { month: 'long', year: 'numeric' })}</td><td className="num">{m.signups}</td><td className="num">{m.payments}</td><td className="num">{euro(m.collected)}</td><td className="num"><b>{euro(m.commission)}</b></td></tr>
-          ))}</tbody>
-          <tfoot><tr><td>Totale</td><td className="num">{dati.total.signups}</td><td className="num">{dati.total.payments}</td><td className="num">{euro(dati.total.collected)}</td><td className="num">{euro(dati.total.commission)}</td></tr></tfoot>
-        </table>
-      )}
-      <p className="small muted mt">Provvigione del {numero(r.commissionPercent, 1)}% sugli incassi dei privati arrivati con il codice {r.code}. La paghi tu: registrala in Cassa come uscita.</p>
     </Modale>
   );
 }

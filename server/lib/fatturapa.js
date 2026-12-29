@@ -1,6 +1,5 @@
 // Generazione della fattura elettronica (FatturaPA, tracciato 1.2.2): FPR12 verso privati e aziende, FPA12 verso la PA.
-// Serve per l'invio diretto o tramite un intermediario e come copia di controllo. Con Easyfatt l'XML lo fa Easyfatt
-// (vedi lib/easyfatt.js), ma i dati sono gli stessi: se passa qui, passa anche lì.
+// L'XML va allo SdI tramite Sibill (lib/sdi.js), che assegna da sé nome del file e progressivo d'invio.
 const { el, elAlways, raw, render } = require('./xml');
 const { calcolaTotali, calcolaRate, r2 } = require('./importi');
 
@@ -19,6 +18,10 @@ const numeroDocumento = (d) => (d.numero == null ? 'Bozza' : `${d.numero}${d.sez
 
 /** Progressivo d'invio in base 36 (max 5 caratteri nel nome file, come d'uso). */
 const progressivoFile = (n) => Number(n).toString(36).toUpperCase().padStart(5, '0').slice(-5);
+
+/** Partita IVA senza il prefisso del paese, che nel tracciato sta in IdPaese (la Grecia usa EL). */
+const senzaPrefisso = (c) => (estera(c) ? String(c.partita_iva).replace(new RegExp(`^(${c.nazione}${c.nazione === 'GR' ? '|EL' : ''})`), '') : c.partita_iva);
+const estera = (c) => (c.nazione || 'IT') !== 'IT';
 
 function sede(s) {
   const estero = (s.nazione || 'IT') !== 'IT';
@@ -76,7 +79,7 @@ function genera(doc, azienda, opts = {}) {
       azienda.telefono || azienda.email ? el('Contatti', el('Telefono', tronca(azienda.telefono, 12)), el('Email', azienda.email)) : null),
     el('CessionarioCommittente',
       el('DatiAnagrafici',
-        c.partita_iva ? el('IdFiscaleIVA', el('IdPaese', c.nazione || 'IT'), el('IdCodice', c.partita_iva)) : null,
+        c.partita_iva ? el('IdFiscaleIVA', el('IdPaese', c.nazione || 'IT'), el('IdCodice', senzaPrefisso(c))) : null,
         c.codice_fiscale ? el('CodiceFiscale', c.codice_fiscale) : null,
         el('Anagrafica', c.ragione_sociale && c.tipo !== 'privato'
           ? el('Denominazione', tronca(c.ragione_sociale, 80))

@@ -1,7 +1,7 @@
 {
   "name": "nautilus",
   "version": "1.0.0",
-  "description": "Nautilus — CRM locale con fatturazione elettronica e collegamento a Danea Easyfatt",
+  "description": "Nautilus — CRM locale con fatturazione elettronica, collegato a Nyxa, Stripe, Sibill e Revolut",
   "private": true,
   "type": "commonjs",
   "engines": {

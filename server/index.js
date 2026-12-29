@@ -1,5 +1,5 @@
 // Avvio di Nautilus: server locale (di default solo su questo computer, 127.0.0.1:4780) che serve l'interfaccia
-// e le API, più i controlli periodici (cartelle di Easyfatt, connettore Nyxa).
+// e le API, più i controlli periodici (Nyxa, Sibill, Stripe, conti in banca).
 const path = require('path');
 const fs = require('fs');
 const express = require('express');
@@ -18,7 +18,7 @@ function crea() {
   });
   // I caricamenti di file (in base64) hanno un limite più alto, impostato sulla rotta.
   const json = express.json({ limit: '5mb' });
-  app.use('/api', (req, res, next) => (['/ricezione/carica', '/import/simpcrm'].includes(req.path) || /^\/piattaforma\/.+\/import(\/preview)?$/.test(req.path) ? next() : json(req, res, next)));
+  app.use('/api', (req, res, next) => (['/ricezione/carica', '/import/simpcrm'].includes(req.path) || /^\/trattative\/\d+\/prove$/.test(req.path) || /^\/piattaforma\/.+\/import(\/preview)?$/.test(req.path) ? next() : json(req, res, next)));
   // Protezione CSRF: ogni richiesta che modifica deve arrivare dall'interfaccia (intestazione dedicata + JSON).
   app.use('/api', (req, res, next) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
@@ -44,30 +44,52 @@ function crea() {
   return app;
 }
 
-// Controlli periodici: ogni minuto si guarda se è ora di leggere le cartelle, sincronizzare Nyxa o leggere la banca.
+// Controlli periodici: ogni minuto si guarda quali servizi è ora di sentire. Ognuno per conto suo: se uno non risponde,
+// gli altri vanno avanti. L'ordine conta: prima Nyxa (fatture e pagamenti), poi lo SdI, Stripe e la banca.
+// Ogni società ha i suoi collegamenti e i suoi tempi: se una è ferma ad aspettare un servizio, le altre vanno avanti.
 function avviaControlli() {
-  const ultimo = { cartelle: 0, nyxa: 0, banca: 0 };
+  const stato = db.perAzienda(() => ({ ultimo: {}, occupato: false }));
+  const servizi = [
+    ['nyxa', () => db.getSetting('nyxa', {}), () => require('./lib/nyxa').sincronizza()],
+    ['sdi', () => db.getSetting('sibill', {}), () => require('./lib/sdi').giro()],
+    ['stripe', () => db.getSetting('stripe', {}), () => require('./lib/stripe').sincronizza()],
+    ['banca', () => {
+      if (!require('./lib/banca').fontiAttive().length) return {};
+      const rv = db.getSetting('revolut', {}), sb = db.getSetting('sibill', {});
+      const minuti = [rv.attivo && rv.sync_automatico_minuti, sb.attivo && sb.leggi_conti && sb.sync_automatico_minuti].filter((m) => m > 0);
+      return { attivo: minuti.length > 0, sync_automatico_minuti: Math.min(...minuti) };
+    }, () => require('./lib/banca').sincronizza()],
+  ];
   const giro = async () => {
-    const ora = Date.now();
-    try {
-      const ef = db.getSetting('easyfatt', {});
-      if (ef.controllo_automatico_minuti > 0 && ora - ultimo.cartelle >= ef.controllo_automatico_minuti * 60e3) { ultimo.cartelle = ora; require('./lib/ricezione').leggiCartelle(); }
-      const nx = db.getSetting('nyxa', {});
-      if (nx.attivo && nx.sync_automatico_minuti > 0 && ora - ultimo.nyxa >= nx.sync_automatico_minuti * 60e3) { ultimo.nyxa = ora; await require('./lib/nyxa').sincronizza(); }
-    } catch (e) { db.log('controlli', e.message, 'avviso'); }
-    // Bonifici dalla banca (Revolut Business): a parte, così un errore della banca non ferma il resto.
-    try {
-      const rv = db.getSetting('revolut', {});
-      if (rv.attivo && rv.sync_automatico_minuti > 0 && ora - ultimo.banca >= rv.sync_automatico_minuti * 60e3) { ultimo.banca = ora; await require('./lib/banca').sincronizza(); }
-    } catch (e) { db.log('banca', e.message, 'avviso'); }
+    const s = stato();
+    if (s.occupato) return; // il giro di prima non è ancora finito
+    s.occupato = true;
+    try { await tutti(s.ultimo); } catch (e) { console.error(e); } finally { s.occupato = false; }
+  };
+  const tutti = async (ultimo) => {
+    for (const [nome, conf, fai] of servizi) {
+      try {
+        const c = conf();
+        if (!c.attivo || !(c.sync_automatico_minuti > 0) || Date.now() - (ultimo[nome] || 0) < c.sync_automatico_minuti * 60e3) continue;
+        ultimo[nome] = Date.now();
+        const esito = await fai();
+        if (nome === 'banca') for (const e of esito?.errori || []) db.log('banca', e, 'avviso');
+      } catch (e) {
+        db.log(nome, e.message, 'avviso');
+        if (nome === 'nyxa') db.setSetting('nyxa', { ...db.getSetting('nyxa', {}), ultimo_errore: e.message }); // entra nel riepilogo per email
+      }
+    }
     // Solleciti automatici: una volta al giorno, dalle 9 (se accesi in Impostazioni → Solleciti).
     try {
       const so = db.getSetting('solleciti', {});
       const adesso = new Date();
       if (so.automatici && adesso.getHours() >= 9 && String(so.ultimo_giro || '').slice(0, 10) !== adesso.toISOString().slice(0, 10)) await require('./lib/solleciti').giroAutomatico();
     } catch (e) { db.log('solleciti', e.message, 'avviso'); }
+    // Quello che si è fermato, per email: una volta al giorno dalle 8 (lib/avvisi.js). Se la posta non risponde si riprova dopo un'ora.
+    try { if (new Date().getHours() >= 8 && Date.now() - (ultimo.avvisi || 0) > 3600e3) { ultimo.avvisi = Date.now(); await require('./lib/avvisi').giro(); } }
+    catch (e) { db.log('email', `Riepilogo non inviato: ${e.message}`, 'avviso'); }
   };
-  return setInterval(giro, 60e3).unref();
+  return setInterval(() => { for (const a of require('./lib/aziende').elenco()) db.inAzienda(a.id, giro); }, 60e3).unref();
 }
 
 function apriBrowser(url) {

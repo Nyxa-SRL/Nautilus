@@ -32,7 +32,8 @@ function daSollecitare() {
       (SELECT COUNT(*) FROM solleciti x WHERE x.abbonamento_id = a.id) AS solleciti,
       (SELECT MAX(x.il) FROM solleciti x WHERE x.abbonamento_id = a.id) AS ultimo_sollecito_il
     FROM abbonamenti a JOIN clienti c ON c.id = a.cliente_id
-    WHERE a.stato IN ('past_due','pending_payment') ORDER BY a.in_ritardo_dal`).map((a) => ({
+    -- Il primo pagamento di un'azienda arriva con la fattura: si sollecita quella, quando scade.
+    WHERE a.stato IN ('past_due','pending_payment') AND NOT (a.tipo = 'azienda' AND a.stato = 'pending_payment') ORDER BY a.in_ritardo_dal`).map((a) => ({
     ...a, tipo: 'abbonamento', residuo: a.prezzo, via_nyxa: true,
     giorni_ritardo: a.in_ritardo_dal ? giorniTra(a.in_ritardo_dal, oggi()) : 0,
     ultimo_sollecito_il: [a.ultimo_sollecito_il, a.ultimo_sollecito_nyxa].filter(Boolean).sort().pop() || null,

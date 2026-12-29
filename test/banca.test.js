@@ -76,7 +76,7 @@ test('sincronizzazione: abbina da solo solo i casi sicuri, il resto da confermar
     { ...mov('t6', '2026-12-05', 99, 'in arrivo', 'X'), state: 'pending' },
   ];
   const e = await banca.sincronizza(finto);
-  assert.deepStrictEqual(e, { letti: 4, nuovi: 4, abbinati: 2, da_confermare: 1, da_abbinare: 1 });
+  assert.deepStrictEqual(e, { letti: 4, nuovi: 4, stripe: 0, abbinati: 2, da_confermare: 1, da_abbinare: 1, errori: [] });
   assert.ok(richieste.every((r) => r.headers['Revolut-Api-Signature']), 'richieste firmate');
   assert.strictEqual(richieste[0].url.origin, 'https://sandbox-b2b.revolut.com');
   const pagata = db.get('SELECT * FROM scadenze WHERE documento_id = ?', alfa.id);
@@ -164,5 +164,21 @@ test('errori chiari: chiave sbagliata, collegamento spento', async () => {
   revolut.salvaConfig({ chiave: 'sbagliata' });
   await assert.rejects(banca.sincronizza(finto), /Chiave API di Revolut non valida/);
   revolut.salvaConfig({ attivo: false });
-  await assert.rejects(banca.sincronizza(finto), /spento/);
+  await assert.rejects(banca.sincronizza(finto), /Nessun conto collegato/);
+});
+
+test('causale con il numero che il cliente vede su Nyxa', () => {
+  const { citaNumero } = require('../server/lib/banca');
+  const doc = { numero: 12, sezionale: '', anno: 2026, data: '2026-12-01', nyxa_numero: '2026/0007' };
+  for (const c of ['Fattura 2026/0007', 'saldo NYXA 2026-7', 'fattura 12']) assert.ok(citaNumero(c, doc), c);
+  for (const c of ['Fattura 2026/0070', 'rif 12026/7', '2026/07/15', 'bonifico']) assert.ok(!citaNumero(c, doc), c);
+});
+
+test('Revolut: le uscite si leggono a parte, con importo positivo', async () => {
+  const revolut = require('../server/lib/revolut');
+  revolut.salvaConfig({ attivo: true, chiave: 'chiave-di-prova' });
+  const tx = (id, amount, extra = {}) => ({ id, type: 'transfer', state: 'completed', created_at: '2026-12-10T10:00:00Z', completed_at: '2026-12-10T10:00:00Z', reference: 'Provvigioni RV-ABCDEF12', legs: [{ leg_id: 'l', amount, currency: 'EUR' }], ...extra });
+  const finto = async () => new Response(JSON.stringify([tx('a', -80), tx('b', 50), tx('c', -10, { state: 'pending' })]), { status: 200 });
+  assert.deepStrictEqual((await revolut.uscite('2026-12-01', finto)).map((x) => [x.importo, x.causale]), [[80, 'Provvigioni RV-ABCDEF12']]);
+  assert.deepStrictEqual((await revolut.entrate('2026-12-01', finto)).map((x) => x.importo), [50]);
 });
