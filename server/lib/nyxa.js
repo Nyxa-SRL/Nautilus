@@ -313,6 +313,7 @@ async function sincronizzaPagamenti(c, esito, fetchImpl) {
       const es = db.get('SELECT id, stato, documento_id FROM pagamenti_online WHERE nyxa_id = ?', String(p.id));
       // Privati: una fattura per ogni pagamento. Si segna finché non è incassato, poi non si tocca più (una bozza eliminata a mano non torna).
       if (sog.type === 'private' && es?.stato !== 'paid') dati.fattura_richiesta = 1;
+      if (p.tax) { dati.iva_aliquota = Number(p.tax.rate) || 0; dati.iva_paese = p.tax.country || ''; }
       dati.rimborsato = Number(p.refundedAmount) || 0;
       dati.rimborso_fermo = Number(p.refundPending) || 0;
       if (es) db.update('pagamenti_online', es.id, dati); else { db.insert('pagamenti_online', { ...dati, nyxa_id: String(p.id) }); esito.pagamenti.nuovi++; }

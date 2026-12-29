@@ -394,6 +394,11 @@ const MIGRATIONS = [
   ALTER TABLE pagamenti_online ADD COLUMN fattura_motivo TEXT NOT NULL DEFAULT '';
   ALTER TABLE pagamenti_online ADD COLUMN rimborso_fermo REAL NOT NULL DEFAULT 0;
   `,
+  // 10 — IVA dei pagamenti dei privati calcolata da Stripe per il paese di fatturazione (NULL = non comunicata: vale il 22%).
+  `
+  ALTER TABLE pagamenti_online ADD COLUMN iva_aliquota REAL;
+  ALTER TABLE pagamenti_online ADD COLUMN iva_paese TEXT NOT NULL DEFAULT '';
+  `,
 ];
 
 const PRINCIPALE = 1;

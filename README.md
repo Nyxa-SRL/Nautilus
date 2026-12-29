@@ -238,6 +238,7 @@ Cosa arriva da Nyxa:
 - **Pagamenti online** (Stripe): registro degli incassi con esportazione CSV (IVA scorporata).
   **Ogni privato riceve la fattura a ogni pagamento**: emessa, mandata allo SdI e per email. Se su Nyxa manca l'indirizzo resta in bozza e riparte da sola
   quando il cliente lo aggiunge (Nyxa glielo chiede per email). Un rimborso (recesso, o fatto dal pannello di Stripe) genera la nota di credito della parte rimborsata, mandata anche per email.
+  L'IVA è compresa nel prezzo e l'aliquota è quella calcolata da Stripe per il paese del cliente (22% se Nyxa non la comunica); con l'IVA di un altro paese la bozza si ferma.
   Lo scorporo dell'IVA può spostare il totale di un centesimo rispetto all'incasso. *Fai la fattura* la prepara a mano per i pagamenti di prima.
   Gli incassi già fatturati non vanno anche nel registro dei corrispettivi.
 - **Assistenza**: le richieste del modulo contatti, del portale e della Suite diventano ticket. Le risposte partono da Nyxa,

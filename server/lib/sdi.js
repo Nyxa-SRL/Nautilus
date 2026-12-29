@@ -160,8 +160,8 @@ function motivoFermo(d) {
   return '';
 }
 
-/** Bozza di fattura da un pagamento online: importo IVA inclusa scorporato, collegata al pagamento. */
-function daPagamento(x, { aliquota = 22, utenteId = null } = {}) {
+/** Bozza di fattura da un pagamento online: importo IVA inclusa scorporato con l'aliquota calcolata da Stripe, collegata al pagamento. */
+function daPagamento(x, { aliquota = x.iva_aliquota ?? 22, utenteId = null } = {}) {
   const d = documenti.crea({
     tipo: 'fattura', cliente_id: x.cliente_id, causale: `NYXA — ${x.descrizione}, pagamento del ${String(x.pagato_il).slice(0, 10).split('-').reverse().join('/')}`, modalita_pagamento: 'MP08',
     note_interne: `Pagamento online ${x.riferimento || x.nyxa_id} del ${String(x.pagato_il).slice(0, 10)}`,
@@ -175,6 +175,7 @@ function motivoPrivato(d, x) {
   const mancanti = datiFatturazioneMancanti(db.get('SELECT * FROM clienti WHERE id = ?', d.cliente_id) || {});
   if (mancanti.length) return `Al cliente mancano: ${mancanti.join(', ')}`;
   if (x.stato !== 'paid' || x.rimborsato > x.importo - 0.01) return 'Il pagamento online è stato rimborsato: decidi se emetterla';
+  if (x.iva_paese && x.iva_paese !== 'IT') return `IVA di un altro paese (${x.iva_paese}, ${x.iva_aliquota}%): va dichiarata con il regime OSS, decidi con il commercialista come emetterla`;
   // Lo scorporo può spostare il totale di un centesimo (4,51 € non esiste con l'IVA al 22%): oltre, c'è qualcosa che non torna.
   if (Math.abs(d.da_pagare - x.importo) > 0.015) return `Online sono stati pagati ${euro(x.importo)}, ma la fattura è di ${euro(d.da_pagare)}`;
   const az = db.getSetting('azienda', {});

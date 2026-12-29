@@ -169,6 +169,12 @@ test('privati: fattura a ogni pagamento, tranne quelli di prima e le bozze elimi
   const subito = paga(privato(), 4.5, { rimborsato: 4.5 });
   await sdi.giro(finto);
   assert.ok(!doc(subito), 'rimborsato per intero prima della fattura: niente da emettere');
+  // L'aliquota è quella calcolata da Stripe; l'IVA di un altro paese non parte da sola
+  const ridotta = paga(privato(), 10.4, { iva_aliquota: 4, iva_paese: 'IT' }), estero = paga(privato(), 11.9, { iva_aliquota: 19, iva_paese: 'DE' });
+  await sdi.giro(finto);
+  assert.deepStrictEqual([doc(ridotta).imponibile, doc(ridotta).totale, doc(ridotta).stato_sdi], [10, 10.4, 'inviato']);
+  assert.deepStrictEqual([doc(estero).stato, doc(estero).righe[0].aliquota_perc], ['bozza', 19]);
+  assert.match(doc(estero).automatico_motivo, /OSS/);
 });
 
 test('risposta persa: la fattura arrivata non si rimanda', async () => {

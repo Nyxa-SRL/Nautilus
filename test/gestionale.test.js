@@ -40,7 +40,7 @@ const nyxa = {
     { id: 'g1', name: 'Invitato Gratis', email: 'gratis@test.it', plan: 'completo', status: 'active', payer: false, price: 0, createdAt: giorni(-5) },
   ],
   ledger: [
-    { id: 'pay1', provider: 'stripe', reference: 'R-1', kind: 'subscription', amount: 5.49, status: 'paid', createdAt: giorni(-20), paidAt: giorni(-20), subject: { type: 'private', id: 'p2' } },
+    { id: 'pay1', provider: 'stripe', reference: 'R-1', kind: 'subscription', amount: 5.49, status: 'paid', createdAt: giorni(-20), paidAt: giorni(-20), tax: { country: 'IT', rate: 22, net: 4.5, amount: 0.99, source: 'stripe' }, subject: { type: 'private', id: 'p2' } },
     { id: 'pay2', provider: 'stripe', reference: 'R-2', kind: 'invoice', invoiceId: 'i1', amount: 292.8, status: 'paid', createdAt: giorni(-1), paidAt: giorni(-1), subject: { type: 'company', id: 'az9' } },
   ],
   support: [
@@ -141,9 +141,10 @@ test('abbonamenti e cassa: MRR, sospesi, rinnovi previsti', async () => {
   const entrateAbb = c.previsione.reduce((t, w) => t + w.entrate_abbonamenti, 0);
   assert.ok(entrateAbb >= 5.49 * 2 + 179.88 - 0.01, `rinnovi mensili ripetuti e l'annuale: ${entrateAbb}`);
   assert.ok(c.mesi.at(-1).incassato_online >= 0);
+  assert.deepStrictEqual({ ...db.get("SELECT iva_aliquota, iva_paese FROM pagamenti_online WHERE nyxa_id = 'pay1'") }, { iva_aliquota: 22, iva_paese: 'IT' });
   const csv = await chiama('GET', '/pagamenti-online.csv');
-  assert.match(csv.data, /Imponibile \(IVA 22%\)/);
-  assert.match(csv.data, /;5,49;4,5;0,99;/);
+  assert.match(csv.data, /Imponibile;Aliquota IVA %;IVA/);
+  assert.match(csv.data, /;5,49;4,5;22;0,99;/);
 });
 
 test('fattura a richiesta per un pagamento online di un privato', async () => {

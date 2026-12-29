@@ -505,15 +505,15 @@ r.get('/pagamenti-online', ufficio, (req, res) => {
     WHERE COALESCE(x.pagato_il, x.creato_il) BETWEEN @dal AND @al AND (@stato IS NULL OR x.stato = @stato) AND (@soggetto IS NULL OR x.soggetto = @soggetto) AND (@cli IS NULL OR x.cliente_id = @cli)
     ORDER BY COALESCE(x.pagato_il, x.creato_il) DESC LIMIT 5000`, [p]));
 });
-// Registro degli incassi online (corrispettivi): importi IVA inclusa con lo scorporo all'aliquota indicata.
+// Registro degli incassi online (corrispettivi): importi IVA inclusa scorporati con l'aliquota calcolata da Stripe, o con quella indicata se manca.
 r.get('/pagamenti-online.csv', ufficio, (req, res) => {
   const aliq = Number(req.query.aliquota ?? 22);
-  const righe = db.all(`SELECT substr(x.pagato_il,1,10) AS data, x.descrizione, x.riferimento, ${NOME_C} AS cliente, c.codice_fiscale, c.partita_iva, x.importo,
+  const righe = db.all(`SELECT substr(x.pagato_il,1,10) AS data, x.descrizione, x.riferimento, ${NOME_C} AS cliente, c.codice_fiscale, c.partita_iva, x.importo, x.iva_aliquota,
       CASE WHEN x.documento_id IS NOT NULL THEN 'fattura ' || d.numero ELSE '' END AS documento
     FROM pagamenti_online x LEFT JOIN clienti c ON c.id = x.cliente_id LEFT JOIN documenti d ON d.id = x.documento_id
     WHERE x.stato = 'paid' AND x.pagato_il BETWEEN ? AND ? ORDER BY x.pagato_il`, [req.query.dal || '0000-01-01', `${req.query.al || '9999-12-31'}T99`])
-    .map((x) => { const imp = Math.round((x.importo / (1 + aliq / 100)) * 100) / 100; return { ...x, imponibile: imp, iva: Math.round((x.importo - imp) * 100) / 100 }; });
-  res.type('text/csv').attachment('incassi-online.csv').send(report.csv(righe, [['data', 'Data'], ['descrizione', 'Descrizione'], ['riferimento', 'Riferimento'], ['cliente', 'Cliente'], ['codice_fiscale', 'Codice fiscale'], ['partita_iva', 'P.IVA'], ['importo', 'Totale'], ['imponibile', `Imponibile (IVA ${aliq}%)`], ['iva', 'IVA'], ['documento', 'Fattura']]));
+    .map((x) => { const imp = Math.round((x.importo / (1 + (x.iva_aliquota ?? aliq) / 100)) * 100) / 100; return { ...x, aliquota: x.iva_aliquota ?? aliq, imponibile: imp, iva: Math.round((x.importo - imp) * 100) / 100 }; });
+  res.type('text/csv').attachment('incassi-online.csv').send(report.csv(righe, [['data', 'Data'], ['descrizione', 'Descrizione'], ['riferimento', 'Riferimento'], ['cliente', 'Cliente'], ['codice_fiscale', 'Codice fiscale'], ['partita_iva', 'P.IVA'], ['importo', 'Totale'], ['imponibile', 'Imponibile'], ['aliquota', 'Aliquota IVA %'], ['iva', 'IVA'], ['documento', 'Fattura']]));
 });
 // Fattura per un pagamento online (per esempio un privato che la chiede): bozza con l'importo IVA inclusa scorporato.
 r.post('/pagamenti-online/:id/fattura', ufficio, (req, res) => {
@@ -522,7 +522,7 @@ r.post('/pagamenti-online/:id/fattura', ufficio, (req, res) => {
   if (x.stato !== 'paid') throw errore(409, 'Si fattura solo un pagamento incassato');
   if (x.documento_id) throw errore(409, 'Questo pagamento ha già la sua fattura');
   if (!x.cliente_id) throw errore(400, 'Il pagamento non è collegato a un cliente: sincronizza Nyxa');
-  const d = sdi.daPagamento(x, { aliquota: Number(req.body?.aliquota_perc ?? 22), utenteId: req.utente.id });
+  const d = sdi.daPagamento(x, { aliquota: Number(req.body?.aliquota_perc ?? x.iva_aliquota ?? 22), utenteId: req.utente.id });
   res.status(201).json(d);
 });
 
